@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400" width="600" height="800">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2b1e0a"/>
+      <stop offset="100%" stop-color="#070504"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="50%" cy="42%" r="55%">
+      <stop offset="0%" stop-color="#d97706" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#2b1e0a" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#070504" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="armor" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fcd34d"/>
+      <stop offset="48%" stop-color="#78501c"/>
+      <stop offset="100%" stop-color="#1c1308"/>
+    </linearGradient>
+    <linearGradient id="cloak" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#78501c"/>
+      <stop offset="65%" stop-color="#1c1308"/>
+      <stop offset="100%" stop-color="#030205"/>
+    </linearGradient>
+    <linearGradient id="blade" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="35%" stop-color="#fde68a"/>
+      <stop offset="75%" stop-color="#78501c"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.2" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  
+    <rect width="300" height="400" fill="url(#bg)"/>
+    <circle cx="150" cy="155" r="140" fill="url(#aura)"/>
+    
+    
+    
+    
+    <path d="M0 356 L72 346 L150 354 L234 344 L300 356 L300 400 L0 400 Z" fill="#040306" opacity="0.92"/>
+    <ellipse cx="150" cy="368" rx="86" ry="12" fill="#000" opacity="0.75"/>
+    <ellipse cx="150" cy="366" rx="74" ry="8" fill="none" stroke="#d97706" stroke-opacity="0.5" stroke-width="1.6"/>
+  
+  
+      <path d="M108 118 L72 340 L116 324 L150 348 L184 324 L228 340 L192 118 Z" fill="url(#cloak)" stroke="#fde68a" stroke-opacity="0.55" stroke-width="1.6"/>
+    
+  
+    <!-- Legs & Armored Greaves (Boots grounded at y=364) -->
+    <path d="M120 228 L144 228 L138 302 L112 302 Z" fill="url(#armor)" stroke="#fcd34d" stroke-width="1.4"/>
+    <path d="M111 302 L138 302 L136 356 L96 364 L100 342 L110 326 Z" fill="#1c1308" stroke="#fcd34d" stroke-width="1.5"/>
+    <path d="M156 228 L180 228 L188 302 L162 302 Z" fill="url(#armor)" stroke="#fcd34d" stroke-width="1.4"/>
+    <path d="M162 302 L189 302 L190 326 L200 342 L204 364 L164 356 Z" fill="#1c1308" stroke="#fcd34d" stroke-width="1.5"/>
+
+    <!-- Knee Guards -->
+    <polygon points="125,274 137,284 125,296 113,284" fill="#78501c" stroke="#d97706" stroke-width="1.3"/>
+    <polygon points="175,274 187,284 175,296 163,284" fill="#78501c" stroke="#d97706" stroke-width="1.3"/>
+
+    <!-- Tassets & Waist Belt -->
+    <path d="M112 200 L188 200 L198 242 L168 234 L150 254 L132 234 L102 242 Z" fill="#1c1308" stroke="#d97706" stroke-width="1.4"/>
+    <rect x="118" y="192" width="64" height="14" rx="2" fill="#1c1308" stroke="#fde68a" stroke-width="1.3"/>
+    <polygon points="150,190 159,199 150,208 141,199" fill="#d97706" filter="url(#glow)"/>
+
+    <!-- Torso Cuirass -->
+    <path d="M106 122 L194 122 L186 194 L114 194 Z" fill="url(#armor)" stroke="#fcd34d" stroke-width="1.6"/>
+    <polygon points="150,138 158,152 150,166 142,152" fill="#d97706" stroke="#fde68a" stroke-width="1.2" filter="url(#glow)"/>
+
+    <!-- Arms & Gauntlets -->
+    <path d="M112 128 L86 180 L98 212 L112 206 L108 178 L122 140 Z" fill="url(#armor)" stroke="#fcd34d" stroke-width="1.3"/>
+    <path d="M188 128 L214 180 L202 212 L188 206 L192 178 L178 140 Z" fill="url(#armor)" stroke="#fcd34d" stroke-width="1.3"/>
+
+    <!-- Pauldrons -->
+    <path d="M80 138 C84 110, 118 106, 130 124 L120 146 L82 146 Z" fill="url(#armor)" stroke="#d97706" stroke-width="1.8"/>
+    <path d="M220 138 C216 110, 182 106, 170 124 L180 146 L218 146 Z" fill="url(#armor)" stroke="#d97706" stroke-width="1.8"/>
+    <g fill="#fcd34d" stroke="#d97706" stroke-width="1.2">
+           <polygon points="94,116 70,92 106,108"/>
+           <polygon points="206,116 230,92 194,108"/>
+         </g>
+
+    <!-- Neck Gorget -->
+    <path d="M130 108 L170 108 L166 124 L134 124 Z" fill="#1c1308" stroke="#d97706" stroke-width="1.4"/>
+  
+  
+        <g transform="translate(216, 180) rotate(12)">
+          <rect x="-4.5" y="-92" width="9" height="228" rx="2" fill="#231a12" stroke="#fcd34d" stroke-width="1.4"/>
+          <path d="M-40 -132 L40 -132 L48 -104 L40 -76 L-40 -76 L-48 -104 Z" fill="url(#blade)" stroke="#fde68a" stroke-width="2.2"/>
+          <path d="M-26 -116 L26 -116 M-26 -92 L26 -92 M0 -126 L0 -82" stroke="#d97706" stroke-width="2.8" filter="url(#glow)"/>
+        </g>
+      
+  
+        <path d="M128 64 L150 44 L172 64 L168 104 L150 112 L132 104 Z" fill="url(#armor)" stroke="#fde68a" stroke-width="1.8"/>
+        <path d="M128 64 L112 48 L132 58 M172 64 L188 48 L168 58" fill="#d97706"/>
+        <line x1="150" y1="46" x2="150" y2="108" stroke="#d97706" stroke-width="2"/>
+        <g fill="#fbbf24" filter="url(#glow)">
+    <polygon points="134,82 146,85 144,89 135,86"/>
+    <polygon points="166,82 154,85 156,89 165,86"/>
+  </g>
+      
+</svg>
