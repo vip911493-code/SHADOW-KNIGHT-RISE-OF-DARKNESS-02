@@ -72,6 +72,30 @@ function renderCloak(
   cloakGradId: string
 ) {
   switch (style) {
+    case 'phoenix-wings': {
+      return (
+        <g>
+          <path
+            d="M106 112 C66 86, 26 42, 16 62 C36 86, 48 104, 24 106 C48 118, 64 134, 42 152 C68 156, 86 154, 108 164 Z"
+            fill="#991b1b"
+            stroke="#fb923c"
+            strokeWidth="1.8"
+          />
+          <path
+            d="M154 112 C194 86, 234 42, 244 62 C224 86, 212 104, 236 106 C212 118, 196 134, 218 152 C192 156, 174 154, 152 164 Z"
+            fill="#991b1b"
+            stroke="#fb923c"
+            strokeWidth="1.8"
+          />
+          <path
+            d="M104 114 L38 72 M104 128 L42 116 M156 114 L222 72 M156 128 L218 116"
+            stroke="#fde047"
+            strokeWidth="2"
+            strokeOpacity="0.85"
+          />
+        </g>
+      );
+    }
     case 'dragon-wings':
     case 'demon-wings':
     case 'hellfire-wings': {

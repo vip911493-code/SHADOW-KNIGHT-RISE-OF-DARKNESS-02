@@ -902,6 +902,203 @@ export class SoundEngine {
     });
   }
 
+  public playLegendaryActiveSkill(heroId: string) {
+    const ctx = this.ensureCtx();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    const triggerTone = (
+      type: OscillatorType,
+      f0: number,
+      f1: number,
+      dur: number,
+      vol: number,
+      delay = 0
+    ) => {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f0, now + delay);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(24, f1), now + delay + dur);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now + delay);
+      gain.gain.linearRampToValueAtTime(vol, now + delay + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + delay + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    };
+
+    switch (heroId) {
+      case 'shadow-king':
+        triggerTone('sawtooth', 165, 58, 0.34, 0.14);
+        triggerTone('triangle', 495, 247, 0.25, 0.08, 0.04);
+        break;
+      case 'dragon-slayer':
+        triggerTone('sawtooth', 240, 88, 0.28, 0.13);
+        triggerTone('square', 620, 320, 0.16, 0.06, 0.03);
+        break;
+      case 'ice-reaper':
+        triggerTone('sine', 1240, 680, 0.28, 0.09);
+        triggerTone('triangle', 1760, 1320, 0.24, 0.07, 0.05);
+        break;
+      case 'flame-warrior':
+        triggerTone('sawtooth', 190, 68, 0.32, 0.13);
+        triggerTone('triangle', 340, 140, 0.28, 0.09, 0.03);
+        break;
+      case 'demon-hunter':
+        triggerTone('square', 540, 210, 0.14, 0.09);
+        triggerTone('square', 680, 260, 0.14, 0.09, 0.07);
+        break;
+      case 'holy-knight':
+        triggerTone('triangle', 440, 660, 0.32, 0.1);
+        triggerTone('sine', 880, 1100, 0.3, 0.07, 0.04);
+        break;
+      case 'death-knight':
+        triggerTone('sawtooth', 140, 48, 0.36, 0.13);
+        triggerTone('sine', 370, 185, 0.3, 0.08, 0.05);
+        break;
+      case 'thunder-lord':
+        triggerTone('sawtooth', 980, 180, 0.18, 0.11);
+        triggerTone('square', 1480, 340, 0.16, 0.07, 0.05);
+        break;
+      case 'phoenix-knight':
+        triggerTone('triangle', 392, 784, 0.28, 0.1);
+        triggerTone('sawtooth', 260, 520, 0.24, 0.08, 0.04);
+        break;
+      case 'void-warrior':
+      default:
+        triggerTone('sine', 620, 92, 0.32, 0.12);
+        triggerTone('sawtooth', 310, 115, 0.26, 0.08, 0.04);
+        break;
+    }
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(heroId === 'ice-reaper' ? 2800 : 1200, now);
+      bp.Q.value = 1.6;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.08, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(ctx.destination);
+      src.start(now);
+      src.stop(now + 0.2);
+    }
+  }
+
+  public playLegendaryUltimate(heroId: string) {
+    const ctx = this.ensureCtx();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    const addVoice = (
+      type: OscillatorType,
+      f0: number,
+      f1: number,
+      dur: number,
+      vol: number,
+      delay = 0
+    ) => {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f0, now + delay);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(24, f1), now + delay + dur);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(2600, now + delay);
+      filter.frequency.exponentialRampToValueAtTime(420, now + delay + dur);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now + delay);
+      gain.gain.linearRampToValueAtTime(vol, now + delay + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + delay + dur);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.03);
+    };
+
+    switch (heroId) {
+      case 'shadow-king':
+        addVoice('sawtooth', 73.42, 46, 0.72, 0.18);
+        addVoice('triangle', 220, 146.83, 0.55, 0.11, 0.08);
+        addVoice('sawtooth', 440, 293.66, 0.45, 0.08, 0.18);
+        break;
+      case 'dragon-slayer':
+        addVoice('sawtooth', 110, 52, 0.75, 0.17);
+        addVoice('sawtooth', 165, 82, 0.68, 0.13, 0.06);
+        addVoice('triangle', 330, 196, 0.45, 0.09, 0.14);
+        break;
+      case 'ice-reaper':
+        [880, 1174.66, 1567.98, 2093].forEach((freq, idx) =>
+          addVoice(idx === 0 ? 'triangle' : 'sine', freq, freq * 0.72, 0.52, 0.09, idx * 0.06)
+        );
+        addVoice('sawtooth', 146.83, 65, 0.65, 0.12, 0.04);
+        break;
+      case 'flame-warrior':
+        addVoice('sawtooth', 98, 48, 0.78, 0.17);
+        addVoice('sawtooth', 260, 520, 0.45, 0.1, 0.08);
+        addVoice('triangle', 392, 196, 0.48, 0.09, 0.18);
+        break;
+      case 'demon-hunter':
+        [0, 0.08, 0.16, 0.25].forEach((d, idx) =>
+          addVoice('square', 460 + idx * 110, 150, 0.18, 0.1, d)
+        );
+        addVoice('sawtooth', 110, 48, 0.65, 0.16, 0.22);
+        break;
+      case 'holy-knight':
+        [293.66, 440, 587.33, 880].forEach((freq, idx) =>
+          addVoice('triangle', freq, freq * 1.02, 0.68, 0.11, idx * 0.05)
+        );
+        break;
+      case 'death-knight':
+        addVoice('sawtooth', 65.41, 41.2, 0.78, 0.17);
+        addVoice('sine', 311.13, 155.56, 0.62, 0.11, 0.06);
+        addVoice('triangle', 466.16, 233.08, 0.5, 0.08, 0.16);
+        break;
+      case 'thunder-lord':
+        [0, 0.11, 0.24].forEach((d, idx) =>
+          addVoice('sawtooth', 1320 - idx * 140, 120, 0.24, 0.12, d)
+        );
+        addVoice('sawtooth', 82, 42, 0.72, 0.16);
+        break;
+      case 'phoenix-knight':
+        [261.63, 392, 523.25, 783.99].forEach((freq, idx) =>
+          addVoice('triangle', freq, freq * 1.25, 0.56, 0.1, idx * 0.055)
+        );
+        addVoice('sawtooth', 130.81, 261.63, 0.52, 0.12);
+        break;
+      case 'void-warrior':
+      default:
+        addVoice('sine', 780, 52, 0.78, 0.17);
+        addVoice('sawtooth', 196, 49, 0.72, 0.14, 0.06);
+        addVoice('triangle', 587.33, 110, 0.58, 0.09, 0.15);
+        break;
+    }
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'bandpass';
+      lp.frequency.setValueAtTime(heroId === 'ice-reaper' ? 3200 : 950, now);
+      lp.Q.value = 0.9;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.14, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+      src.connect(lp);
+      lp.connect(ng);
+      ng.connect(ctx.destination);
+      src.start(now);
+      src.stop(now + 0.54);
+    }
+  }
+
   /**
    * Plays the uploaded Shadow Knight cinematic dark-fantasy MP3 soundtrack continuously across
    * the main menu and all menu sub-screens with seamless looping and smooth fade-in.

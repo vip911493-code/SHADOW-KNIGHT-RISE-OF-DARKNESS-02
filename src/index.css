@@ -1407,12 +1407,13 @@
 }
 
 .sk-select-tabgroup button {
-  height: 46px;
-  padding: 0 22px;
+  height: 44px;
+  padding: 0 13px;
   border-radius: 9px;
   background: transparent;
   border: none;
-  font-size: 22px;
+  font-size: 18px;
+  white-space: nowrap;
   color: #bdb1ad;
   transition: background 140ms ease, color 140ms ease;
 }
@@ -1612,8 +1613,11 @@
 .sk-select-info {
   position: absolute;
   right: 22px;
-  top: 18px;
-  width: 274px;
+  top: 16px;
+  width: 288px;
+  max-height: calc(100% - 122px);
+  overflow-y: auto;
+  scrollbar-width: none;
   z-index: 5;
 }
 

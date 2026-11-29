@@ -11,9 +11,15 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { PLAYABLE_ROSTER_HEROES, ROSTER_HEROES } from '../game/characterRoster';
+import {
+  PLAYABLE_ROSTER_HEROES,
+  ROSTER_HEROES,
+  findRosterHeroById,
+  getRosterHeroRarity,
+} from '../game/characterRoster';
 import { getCustomOptionDef } from '../game/customization';
 import { canClaimDailyReward, getActiveDailyDayIndex } from '../game/dailyRewards';
+import { EQUIPMENT_CATALOG, getEquippedCatalogBonus } from '../game/equipmentCatalog';
 import { BAG_CAPACITY } from '../game/gear';
 import {
   getEquippedPowerBonus,
@@ -62,6 +68,7 @@ import {
   getEffectiveSkillSystemLevel,
   getXpForNextPlayerLevel,
 } from '../game/uniqueSkills';
+import { PurchaseConfirmModal, PurchaseConfirmPayload } from './PurchaseConfirmModal';
 
 interface MainLobbyScreenProps {
   selectedHero: HeroDef;
@@ -163,6 +170,7 @@ const WEAPON_LABEL: Record<WeaponKind, string> = {
   daggers: 'Twin Daggers',
   hammer: 'Warhammer',
   spear: 'Dragon Spear',
+  axe: 'War Axe',
 };
 
 function makeLobbyHero(hero: HeroDef, unlockedIds: string[], equippedBonusPwr: number): ShadowLobbyHero {
@@ -214,8 +222,15 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
   const [lobbyEm, setLobbyEm] = useState(14);
   const [toastText, setToastText] = useState<string | null>(null);
   const [toastVisible, setToastVisible] = useState(false);
+  const [confirmPayload, setConfirmPayload] = useState<PurchaseConfirmPayload | null>(null);
 
   const equippedWeapon = getLegendaryWeapon(saveData.equippedWeapon);
+  const catalogBonus = useMemo(() => getEquippedCatalogBonus(saveData), [saveData]);
+  const ownedEquipCount = Object.keys(saveData.ownedEquipment ?? {}).length;
+  const effectiveLobbyWeapon =
+    catalogBonus.weaponKindOverride ?? getShadowWeaponForHero(selectedHero.id);
+  const effectiveWeaponGlow =
+    catalogBonus.glowColor ?? equippedWeapon?.glowColor ?? null;
   const claimableMissions = countClaimableMissions(saveData.missions);
   const dailyReady = canClaimDailyReward(saveData.dailyRewards);
   const activeDailyDay = getActiveDailyDayIndex(saveData.dailyRewards) + 1;
@@ -303,20 +318,20 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
       state: 'idle',
       combo: 0,
       queued: false,
-      pose: idlePose(0, getShadowWeaponForHero(selectedHero.id)),
-      startPose: idlePose(0, getShadowWeaponForHero(selectedHero.id)),
+      pose: idlePose(0, effectiveLobbyWeapon),
+      startPose: idlePose(0, effectiveLobbyWeapon),
       struck: false,
       el: SHADOW_ELEMENTS[getElementForHero(selectedHero.id)],
       heroId: selectedHero.id,
       custom: saveData.customizations[selectedHero.id]?.equipped ?? null,
-      weapon: getShadowWeaponForHero(selectedHero.id),
+      weapon: effectiveLobbyWeapon,
       swap: false,
       swapT: 0,
       alpha: 1,
       cape: null,
       scarf: null,
       bodyColor: skinDef?.bodyTint,
-      weaponGlowColor: equippedWeapon?.glowColor ?? null,
+      weaponGlowColor: effectiveWeaponGlow,
     },
     prevHeroId: selectedHero.id,
   });
@@ -325,7 +340,8 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
   useEffect(() => {
     const st = sceneStateRef.current;
     const nextEl = SHADOW_ELEMENTS[getElementForHero(selectedHero.id)];
-    const nextWeapon = getShadowWeaponForHero(selectedHero.id);
+    const nextWeapon =
+      catalogBonus.weaponKindOverride ?? getShadowWeaponForHero(selectedHero.id);
     const heroChanged = st.prevHeroId !== selectedHero.id;
 
     st.hero.el = nextEl;
@@ -333,7 +349,8 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
     st.hero.custom = saveData.customizations[selectedHero.id]?.equipped ?? null;
     st.hero.weapon = nextWeapon;
     st.hero.bodyColor = skinDef?.bodyTint;
-    st.hero.weaponGlowColor = equippedWeapon?.glowColor ?? null;
+    st.hero.weaponGlowColor =
+      catalogBonus.glowColor ?? equippedWeapon?.glowColor ?? null;
 
     if (heroChanged) {
       st.prevHeroId = selectedHero.id;
@@ -360,6 +377,8 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
       }
     }
   }, [
+    catalogBonus.glowColor,
+    catalogBonus.weaponKindOverride,
     equippedWeapon?.glowColor,
     saveData.customizations,
     selectedHero.id,
@@ -411,7 +430,7 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
       dailyClaimed: !dailyReady,
       missionsReady: claimableMissions.total,
       armory: `${saveData.inventory.length}/${BAG_CAPACITY}`,
-      weapons: `${saveData.ownedWeapons.length}/6`,
+      weapons: `${ownedEquipCount}/${EQUIPMENT_CATALOG.length}`,
       heroIdx: activeHeroIdx,
     };
 
@@ -450,7 +469,7 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
     saveData.gems,
     saveData.inventory.length,
     saveData.mode,
-    saveData.ownedWeapons.length,
+    ownedEquipCount,
     xpPct,
   ]);
 
@@ -939,8 +958,35 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
   };
 
   const handleUnlockCurrent = () => {
-    const res = onUnlockHero(selectedHero);
-    showToast(res.message);
+    const rosterHero = findRosterHeroById(selectedHero.id);
+    const rarity = rosterHero
+      ? getRosterHeroRarity(rosterHero)
+      : { label: 'LEGENDARY', color: '#fbbf24' };
+    setConfirmPayload({
+      title: selectedHero.name,
+      subtitle: rosterHero?.title ?? selectedHero.roleHint ?? 'Shadow Warrior',
+      rarityLabel: rarity.label,
+      rarityColor: rarity.color,
+      price: activeLobbyHero.cost,
+      statsSummary: [
+        `HP ${selectedHero.baseHp}`,
+        `ATK ${selectedHero.baseAttack ?? 245}`,
+        `DEF ${selectedHero.baseDefense ?? 12}%`,
+        `PWR ${activeLobbyHero.pwr}`,
+      ],
+      description: rosterHero?.description,
+      icon: (
+        <img
+          src={getHeroArtworkPath(selectedHero.id)}
+          alt={selectedHero.name}
+          className="h-full w-full object-contain"
+        />
+      ),
+      onConfirm: () => {
+        const res = onUnlockHero(selectedHero);
+        showToast(res.message);
+      },
+    });
   };
 
   const handleBattleClick = () => {
@@ -973,8 +1019,8 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
     {
       id: 'weapons',
       label: 'WEAPONS',
-      sub: equippedWeapon ? equippedWeapon.name : 'Blades & relics',
-      badge: `${saveData.ownedWeapons.length}/6`,
+      sub: catalogBonus.weaponItem?.name ?? equippedWeapon?.name ?? 'Blades & relics',
+      badge: `${ownedEquipCount}/${EQUIPMENT_CATALOG.length}`,
       color: '#e08b36',
       dot: false,
       icon: <Sword className="h-[1.05em] w-[1.05em]" />,
@@ -983,7 +1029,7 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
     {
       id: 'armory',
       label: 'ARMORY',
-      sub: 'Plates & helms',
+      sub: catalogBonus.armorItem?.name ?? 'Plates & helms',
       badge: `${saveData.inventory.length}/${BAG_CAPACITY}`,
       color: '#9b6ee6',
       dot: false,
@@ -1326,6 +1372,13 @@ export const MainLobbyScreen: React.FC<MainLobbyScreenProps> = ({
       <div className={`sk-plate sk-lobby-toast ${toastVisible ? 'on' : ''}`}>
         {toastText}
       </div>
+
+      {/* Purchase Confirmation Modal */}
+      <PurchaseConfirmModal
+        payload={confirmPayload}
+        currentGold={saveData.bank}
+        onClose={() => setConfirmPayload(null)}
+      />
     </section>
   );
 };

@@ -6,6 +6,7 @@ import { MissionsState } from './missions';
 import { HeroSkillTreeState } from './skillTree';
 import { LegendaryWeaponId } from './weapons';
 import type { ElementKey, FighterRig } from './shadowFighter';
+import type { LegendaryUltimateFxKind } from './legendaryKits';
 import type { SkillSystemState, UniqueSkillRarity } from './uniqueSkills';
 
 export type GameStatus =
@@ -52,7 +53,8 @@ export type WeaponKind =
   | 'sword'
   | 'daggers'
   | 'hammer'
-  | 'spear';
+  | 'spear'
+  | 'axe';
 
 export type SkillSlot = '1' | '2' | '3';
 
@@ -132,6 +134,9 @@ export interface SaveData {
   equipped: EquippedGear;
   ownedWeapons: LegendaryWeaponId[];
   equippedWeapon: LegendaryWeaponId | null;
+  ownedEquipment?: Record<string, number>;
+  equippedWeaponId?: string | null;
+  equippedArmorId?: string | null;
   skillTrees: Record<string, HeroSkillTreeState>;
   missions: MissionsState;
   customizations: Record<string, HeroCustomState>;
@@ -145,6 +150,8 @@ export interface HeroDef {
   id: string;
   name: string;
   title?: string;
+  isUltraRare?: boolean;
+  isExclusiveLegendary?: boolean;
   unlockCost: number;
   color: string;
   bgTop: string;
@@ -211,6 +218,15 @@ export interface HudSnapshot {
     color: string;
     level: number;
     iconKey: string;
+  } | null;
+  legendaryKit?: {
+    activeName: string;
+    activeDmgPct: number;
+    activeCooldownMs: number;
+    ultimateName: string;
+    ultimateSubLabel: string;
+    ultimateDmgPct: number;
+    ultimateCooldownMs: number;
   } | null;
 }
 
@@ -396,7 +412,8 @@ export interface VisualEffect {
     | 'dragon'
     | 'sanctuary'
     | 'eclipse'
-    | 'voidrift';
+    | 'voidrift'
+    | LegendaryUltimateFxKind;
   x: number;
   y: number;
   face: 1 | -1;
@@ -411,6 +428,7 @@ export interface VisualEffect {
   slowMs?: number;
   burnMs?: number;
   burnDmg?: number;
+  lifestealPct?: number;
   ignoreDefPct?: number;
   healPct?: number;
   spikeIndex?: number;
@@ -423,6 +441,7 @@ export interface VisualEffect {
 }
 
 export interface DamageNumber {
+  active?: boolean;
   x: number;
   y: number;
   text: string;

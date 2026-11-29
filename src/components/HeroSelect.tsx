@@ -12,14 +12,18 @@ import {
 import {
   ROSTER_HEROES,
   RosterHeroDef,
+  getRosterHeroRarity,
   getRosterHeroStats,
 } from '../game/characterRoster';
 import { BATTLE_MAPS, BattleMapId } from '../game/maps';
+import { getRosterImageAsset, hasRasterPortrait } from '../game/rosterAssets';
 import { GameMode, HeroDef, SaveData } from '../game/types';
 import { CharacterCard2D } from './CharacterCard2D';
 import { CharacterPreviewStage } from './CharacterPreviewStage';
+import { HeroArtwork2D } from './HeroArtwork2D';
+import { PurchaseConfirmModal, PurchaseConfirmPayload } from './PurchaseConfirmModal';
 
-type RosterFilter = 'all' | 'unlocked' | 'locked';
+type RosterFilter = 'all' | 'exclusive' | 'unlocked' | 'locked' | 'legendary';
 
 const DESIGN_W = 1600;
 const DESIGN_H = 900;
@@ -86,6 +90,8 @@ export const HeroSelect: React.FC<HeroSelectProps> = ({
   const [scale, setScale] = useState(0.6);
   const [filter, setFilter] = useState<RosterFilter>('all');
   const [page, setPage] = useState(0);
+  const [confirmPayload, setConfirmPayload] =
+    useState<PurchaseConfirmPayload | null>(null);
 
   useEffect(() => {
     const el = rootRef.current;
@@ -115,12 +121,35 @@ export const HeroSelect: React.FC<HeroSelectProps> = ({
     [saveData.unlockedIds]
   );
 
+  const exclusiveCount = useMemo(
+    () => ROSTER_HEROES.filter((h) => h.isExclusiveLegendary).length,
+    []
+  );
+
+  const legendaryCount = useMemo(
+    () =>
+      ROSTER_HEROES.filter((h) => {
+        const rarityLabel = getRosterHeroRarity(h).label;
+        return h.isUltraRare || rarityLabel === 'LEGENDARY' || rarityLabel === 'MYTHIC';
+      }).length,
+    []
+  );
+
   const filteredHeroes = useMemo(() => {
+    if (filter === 'exclusive') {
+      return ROSTER_HEROES.filter((h) => h.isExclusiveLegendary);
+    }
     if (filter === 'unlocked') {
       return ROSTER_HEROES.filter((h) => saveData.unlockedIds.includes(h.id));
     }
     if (filter === 'locked') {
       return ROSTER_HEROES.filter((h) => !saveData.unlockedIds.includes(h.id));
+    }
+    if (filter === 'legendary') {
+      return ROSTER_HEROES.filter((h) => {
+        const rarityLabel = getRosterHeroRarity(h).label;
+        return h.isUltraRare || rarityLabel === 'LEGENDARY' || rarityLabel === 'MYTHIC';
+      });
     }
     return ROSTER_HEROES;
   }, [filter, saveData.unlockedIds]);
@@ -147,12 +176,42 @@ export const HeroSelect: React.FC<HeroSelectProps> = ({
   const focusedUnlocked = saveData.unlockedIds.includes(focusedRosterHero.id);
   const focusedStats = getRosterHeroStats(focusedRosterHero, saveData);
 
+  const openHeroPurchaseConfirm = (hero: RosterHeroDef) => {
+    const stats = getRosterHeroStats(hero, saveData);
+    const rarity = getRosterHeroRarity(hero);
+    setConfirmPayload({
+      title: hero.name,
+      subtitle: `${hero.title} · ${hero.weaponLabel}`,
+      rarityLabel: rarity.label,
+      rarityColor: rarity.color,
+      price: hero.unlockCost,
+      statsSummary: [
+        `HP ${stats.health.toLocaleString('en-US')}`,
+        `ATK ${stats.attack.toLocaleString('en-US')}`,
+        `DEF ${stats.defense}%`,
+        `SPD ${hero.moveSpeed}`,
+        `PWR ${stats.power.toLocaleString('en-US')}`,
+      ],
+      description: `Unlocks ${hero.name} as a permanently playable Shadow Knight hero with ${hero.skills.map((s) => s.name).join(', ')}.`,
+      icon: hasRasterPortrait(hero.id) ? (
+        <img
+          src={getRosterImageAsset(hero.id)}
+          alt={hero.name}
+          className="h-full w-full object-contain"
+        />
+      ) : (
+        <HeroArtwork2D hero={hero} variant="full" className="h-full w-full" />
+      ),
+      onConfirm: () => onUnlockRosterHero(hero),
+    });
+  };
+
   const handleCardAction = (hero: RosterHeroDef) => {
     onFocusRosterHero(hero);
     if (saveData.unlockedIds.includes(hero.id)) {
       onSelectRosterHero(hero);
     } else {
-      onUnlockRosterHero(hero);
+      openHeroPurchaseConfirm(hero);
     }
   };
 
@@ -279,18 +338,20 @@ export const HeroSelect: React.FC<HeroSelectProps> = ({
 
         {/* Main Body: Left 3x3 Paginated Roster + Right Full-Body Side Panel */}
         <main className="sk-select-body">
-          <section aria-label="20 Hero Roster" className="sk-select-left">
+          <section aria-label="40 Hero Roster" className="sk-select-left">
             {/* Filter & Mode Tabs */}
             <div className="sk-select-tabs">
               <div className="sk-select-tabgroup">
                 {(
                   [
                     { key: 'all', label: `All (${ROSTER_HEROES.length})` },
+                    { key: 'exclusive', label: `10 Legends (${exclusiveCount})` },
                     { key: 'unlocked', label: `Unlocked (${unlockedCount})` },
                     {
                       key: 'locked',
                       label: `Locked (${ROSTER_HEROES.length - unlockedCount})`,
                     },
+                    { key: 'legendary', label: `Ultra/Leg (${legendaryCount})` },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -418,7 +479,7 @@ export const HeroSelect: React.FC<HeroSelectProps> = ({
             onPrevHero={onPrevRosterHero}
             onNextHero={onNextRosterHero}
             onSelectHero={onSelectRosterHero}
-            onUnlockHero={onUnlockRosterHero}
+            onUnlockHero={openHeroPurchaseConfirm}
             onBattleHero={onBattleRosterHero}
             onOpenEquip={onOpenGear}
             onOpenHeroUpgrade={onOpenHeroUpgrade}
@@ -427,6 +488,12 @@ export const HeroSelect: React.FC<HeroSelectProps> = ({
           />
         </main>
       </div>
+
+      <PurchaseConfirmModal
+        payload={confirmPayload}
+        currentGold={saveData.bank}
+        onClose={() => setConfirmPayload(null)}
+      />
     </div>
   );
 };

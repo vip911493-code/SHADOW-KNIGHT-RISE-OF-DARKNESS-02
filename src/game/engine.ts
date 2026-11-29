@@ -1,12 +1,22 @@
 import { SoundEngine } from './audio';
 import {
-  ALL_ROSTER_IDS,
+  BASE_UNLOCKED_ROSTER_IDS,
   PLAYABLE_ROSTER_HEROES,
-  TEMP_UNLOCK_ALL_FOR_TESTING,
   findAnyHeroById,
   findRosterHeroById,
   getAllKnownHeroIds,
 } from './characterRoster';
+import {
+  LegendaryHeroKit,
+  getLegendaryHeroKit,
+} from './legendaryKits';
+import {
+  MAX_EQUIPMENT_LEVEL,
+  TotalEquippedCatalogBonus,
+  findEquipmentById,
+  getEquipmentUpgradeCost,
+  getEquippedCatalogBonus,
+} from './equipmentCatalog';
 import { ChestRewardRoll, rollChestRewards } from './chest';
 import {
   CustomOptionId,
@@ -107,7 +117,6 @@ import {
   HeroDef,
   HeroUpgradeRank,
   HeroUpgradeStatKey,
-  HudDamageEvent,
   HudLevelUpPayload,
   HudSnapshot,
   Particle,
@@ -173,7 +182,9 @@ export const GROUND_Y = 420;
 export const WORLD_W = 2400;
 export const ULT_TRANSFORM_DURATION_MS = 10000;
 const MAX_STAGE = 5;
-const MAX_PARTICLES = 220;
+const MAX_PARTICLES = 180;
+const MAX_SF_PARTICLES = 120;
+const MAX_DAMAGE_NUMBERS = 44;
 const BEST_TIME_KEY_PREFIX = 'shadow_knight_best_v2_';
 const SAVE_KEY = 'shadow_knight_save_v1';
 
@@ -198,7 +209,6 @@ interface EngineCallbacks {
   onChestOpen: (chest: ChestRewardRoll, hud: HudSnapshot) => void;
   onShopOpen: (hud: HudSnapshot) => void;
   onRunEnd: (summary: RunSummary) => void;
-  onDamagePopup?: (event: HudDamageEvent) => void;
   onLevelUp?: (payload: HudLevelUpPayload) => void;
 }
 
@@ -225,7 +235,17 @@ export class ShadowKnightEngine {
 
   private nextEnemyId = 1;
   private nextProjectileId = 1;
-  private nextDamagePopupId = 1;
+  private sfParticleCursor = 0;
+  private damageNumberCursor = 0;
+  private lastHudSignature = '';
+  private cachedBgKey = '';
+  private cachedBgGrad: CanvasGradient | null = null;
+  private cachedSkyKey = '';
+  private cachedSkyGrad: CanvasGradient | null = null;
+  private cachedFogGrad: CanvasGradient | null = null;
+  private cachedDarkForestFog: CanvasGradient | null = null;
+  private cachedRedFlashGrad: CanvasGradient | null = null;
+  private cachedLavaGlowGrad: CanvasGradient | null = null;
 
   private camX = 0;
   private stage = 1;
@@ -239,9 +259,7 @@ export class ShadowKnightEngine {
   private saveData: SaveData = {
     bank: 0,
     gems: 0,
-    unlockedIds: TEMP_UNLOCK_ALL_FOR_TESTING
-      ? Array.from(new Set([...ALL_ROSTER_IDS, 'blood-fist', 'void-reaper']))
-      : ['blood-fist', 'void-reaper', 'shadow-knight', 'flame-warrior'],
+    unlockedIds: [...BASE_UNLOCKED_ROSTER_IDS],
     bestStage: 0,
     bestEndlessStage: 0,
     mode: 'story',
@@ -257,6 +275,9 @@ export class ShadowKnightEngine {
     equipped: { w: null, a: null, r: null },
     ownedWeapons: [],
     equippedWeapon: null,
+    ownedEquipment: {},
+    equippedWeaponId: null,
+    equippedArmorId: null,
     skillTrees: {},
     missions: createFreshMissionsState(),
     customizations: {},
@@ -271,6 +292,12 @@ export class ShadowKnightEngine {
   private runGearBonus: GearBonus = { atkPct: 0, hpPct: 0, critPct: 0 };
   private runSkillBonus: SkillTreeBonus = getSkillTreeBonus();
   private runUpgradeBonus: HeroUpgradeBonuses = getHeroUpgradeBonuses();
+  private runCatalogBonus: TotalEquippedCatalogBonus = getEquippedCatalogBonus({
+    ownedEquipment: {},
+    equippedWeaponId: null,
+    equippedArmorId: null,
+  });
+  private runAtkSpeedMult = 1;
   private forcedMapId: BattleMapId | null = null;
   private lastRunOptions: RunStartOptions | undefined = undefined;
   private reviveUsed = false;
@@ -333,6 +360,20 @@ export class ShadowKnightEngine {
   public readonly actions: ShadowGameActions = {
     atk: () => {
       if (this.status !== 'PLAYING') return;
+      const c = this.fighter;
+      if (
+        c.state === 'cast' ||
+        c.state === 'volley' ||
+        c.state === 'spin' ||
+        c.state === 'dash'
+      ) {
+        return;
+      }
+      if (c.state === 'attack') {
+        if (c.sk || c.combo >= 2) return;
+        const A = getComboDef(c.weapon, c.combo);
+        if (c.st / A.dur < 0.35) return;
+      }
       this.atkQueued = true;
     },
     jump: () => {
@@ -374,6 +415,8 @@ export class ShadowKnightEngine {
         p.face = c.f;
       }
       p.invulnMs = Math.max(p.invulnMs, 260);
+      this.atkQueued = false;
+      c.sk = null;
       c.set('dash');
       c.gt = 0;
       this.sound.playDash();
@@ -386,11 +429,18 @@ export class ShadowKnightEngine {
       const c = this.fighter;
       const p = this.player;
       if (this.ultCooldownMs > 0 || ['cast', 'spin', 'volley'].includes(c.state)) return;
+      const kit = getLegendaryHeroKit(this.hero.id);
+      if (kit) {
+        this.executeLegendaryUltimate(kit);
+        return;
+      }
       const maxCd = this.getEffectiveUltMaxCd();
       this.ultCooldownMs = maxCd;
       p.rage = 0;
       p.ultTimerMs = 1600;
       p.invulnMs = Math.max(p.invulnMs, 1750);
+      this.atkQueued = false;
+      c.sk = null;
       c.set('spin');
       c.tick = 0;
       c.blast = false;
@@ -430,6 +480,55 @@ export class ShadowKnightEngine {
         color: '#ffffff',
       });
     }
+    for (let i = 0; i < MAX_SF_PARTICLES; i++) {
+      this.sfParticles.push({
+        active: false,
+        t: 'spark',
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        life: 0,
+        max: 1,
+        r: 2,
+        c: '#ffffff',
+      });
+    }
+    for (let i = 0; i < MAX_DAMAGE_NUMBERS; i++) {
+      this.damageNumbers.push({
+        active: false,
+        x: 0,
+        y: 0,
+        text: '',
+        color: '#ffffff',
+        big: false,
+        lifeMs: 0,
+        maxLifeMs: 1,
+      });
+    }
+
+    const dfFog = context.createRadialGradient(0, 0, 175, 0, 0, 395);
+    dfFog.addColorStop(0, 'rgba(3, 10, 6, 0)');
+    dfFog.addColorStop(0.55, 'rgba(3, 12, 7, 0.58)');
+    dfFog.addColorStop(1, 'rgba(2, 8, 5, 0.93)');
+    this.cachedDarkForestFog = dfFog;
+
+    const rfGrad = context.createRadialGradient(
+      LOGICAL_W * 0.5,
+      LOGICAL_H * 0.5,
+      LOGICAL_W * 0.25,
+      LOGICAL_W * 0.5,
+      LOGICAL_H * 0.5,
+      LOGICAL_W * 0.72
+    );
+    rfGrad.addColorStop(0, 'rgba(255,0,20,0)');
+    rfGrad.addColorStop(1, 'rgba(255,0,20,1)');
+    this.cachedRedFlashGrad = rfGrad;
+
+    const lavaGlow = context.createLinearGradient(0, GROUND_Y - 24, 0, GROUND_Y + 16);
+    lavaGlow.addColorStop(0, 'rgba(255, 85, 20, 0)');
+    lavaGlow.addColorStop(1, 'rgba(255, 95, 20, 0.55)');
+    this.cachedLavaGlowGrad = lavaGlow;
 
     this.loadSaveData();
     this.sound.setMuted(!this.saveData.settings.sound);
@@ -725,6 +824,9 @@ export class ShadowKnightEngine {
       },
       ownedWeapons: [...this.saveData.ownedWeapons],
       equippedWeapon: this.saveData.equippedWeapon,
+      ownedEquipment: { ...(this.saveData.ownedEquipment ?? {}) },
+      equippedWeaponId: this.saveData.equippedWeaponId ?? null,
+      equippedArmorId: this.saveData.equippedArmorId ?? null,
       skillTrees: Object.fromEntries(
         Object.entries(this.saveData.skillTrees).map(([k, v]) => [
           k,
@@ -1397,6 +1499,133 @@ export class ShadowKnightEngine {
     };
   }
 
+  public purchaseEquipment(itemId: string): {
+    ok: boolean;
+    message: string;
+    save: SaveData;
+  } {
+    const item = findEquipmentById(itemId);
+    if (!item) {
+      return { ok: false, message: 'Equipment item not found.', save: this.getSaveData() };
+    }
+    const owned = { ...(this.saveData.ownedEquipment ?? {}) };
+    if (owned[itemId]) {
+      return {
+        ok: false,
+        message: `You already own ${item.name}.`,
+        save: this.getSaveData(),
+      };
+    }
+    if (this.saveData.bank < item.price) {
+      return {
+        ok: false,
+        message: `Need ${item.price.toLocaleString('en-US')}g to purchase ${item.name} (you have ${this.saveData.bank.toLocaleString('en-US')}g).`,
+        save: this.getSaveData(),
+      };
+    }
+    owned[itemId] = 1;
+    const nextWeaponId =
+      item.slot === 'weapon' ? item.id : (this.saveData.equippedWeaponId ?? null);
+    const nextArmorId =
+      item.slot === 'armor' ? item.id : (this.saveData.equippedArmorId ?? null);
+
+    this.saveData = {
+      ...this.saveData,
+      bank: this.saveData.bank - item.price,
+      ownedEquipment: owned,
+      equippedWeaponId: nextWeaponId,
+      equippedArmorId: nextArmorId,
+    };
+    this.persistSaveData();
+    this.sound.playUnlock();
+    return {
+      ok: true,
+      message: `Purchased & equipped ${item.name}!`,
+      save: this.getSaveData(),
+    };
+  }
+
+  public equipEquipment(itemId: string): {
+    ok: boolean;
+    message: string;
+    save: SaveData;
+  } {
+    const item = findEquipmentById(itemId);
+    const owned = this.saveData.ownedEquipment ?? {};
+    if (!item || !owned[itemId]) {
+      return {
+        ok: false,
+        message: 'Purchase this equipment item first.',
+        save: this.getSaveData(),
+      };
+    }
+    if (item.slot === 'weapon') {
+      const nextId = this.saveData.equippedWeaponId === item.id ? null : item.id;
+      this.saveData = { ...this.saveData, equippedWeaponId: nextId };
+      this.persistSaveData();
+      this.sound.playPurchase();
+      return {
+        ok: true,
+        message: nextId ? `Equipped ${item.name}!` : `Unequipped ${item.name}.`,
+        save: this.getSaveData(),
+      };
+    }
+    const nextId = this.saveData.equippedArmorId === item.id ? null : item.id;
+    this.saveData = { ...this.saveData, equippedArmorId: nextId };
+    this.persistSaveData();
+    this.sound.playPurchase();
+    return {
+      ok: true,
+      message: nextId ? `Equipped ${item.name}!` : `Unequipped ${item.name}.`,
+      save: this.getSaveData(),
+    };
+  }
+
+  public upgradeEquipment(itemId: string): {
+    ok: boolean;
+    message: string;
+    save: SaveData;
+  } {
+    const item = findEquipmentById(itemId);
+    const owned = { ...(this.saveData.ownedEquipment ?? {}) };
+    const currentLv = owned[itemId];
+    if (!item || !currentLv) {
+      return {
+        ok: false,
+        message: 'Purchase this item before upgrading.',
+        save: this.getSaveData(),
+      };
+    }
+    if (currentLv >= MAX_EQUIPMENT_LEVEL) {
+      return {
+        ok: false,
+        message: `${item.name} is already at Max Level (${MAX_EQUIPMENT_LEVEL})!`,
+        save: this.getSaveData(),
+      };
+    }
+    const cost = getEquipmentUpgradeCost(item, currentLv);
+    if (this.saveData.bank < cost) {
+      return {
+        ok: false,
+        message: `Need ${cost.toLocaleString('en-US')}g to upgrade ${item.name}.`,
+        save: this.getSaveData(),
+      };
+    }
+    owned[itemId] = currentLv + 1;
+    this.saveData = {
+      ...this.saveData,
+      bank: this.saveData.bank - cost,
+      ownedEquipment: owned,
+    };
+    this.persistSaveData();
+    this.sound.playLevelUp();
+    return {
+      ok: true,
+      message: `${item.name} upgraded to Lv.${currentLv + 1}!`,
+      save: this.getSaveData(),
+    };
+  }
+
   public equipItem(index: number): { ok: boolean; message: string; save: SaveData } {
     const item = this.saveData.inventory[index];
     if (!item) {
@@ -1714,9 +1943,7 @@ export class ShadowKnightEngine {
     this.saveData = {
       bank: 0,
       gems: 0,
-      unlockedIds: TEMP_UNLOCK_ALL_FOR_TESTING
-        ? Array.from(new Set([...ALL_ROSTER_IDS, 'blood-fist', 'void-reaper']))
-        : ['blood-fist', 'void-reaper', 'shadow-knight', 'flame-warrior'],
+      unlockedIds: [...BASE_UNLOCKED_ROSTER_IDS],
       bestStage: 0,
       bestEndlessStage: 0,
       mode: 'story',
@@ -1726,6 +1953,9 @@ export class ShadowKnightEngine {
       equipped: { w: null, a: null, r: null },
       ownedWeapons: [],
       equippedWeapon: null,
+      ownedEquipment: {},
+      equippedWeaponId: null,
+      equippedArmorId: null,
       skillTrees: {},
       missions: createFreshMissionsState(),
       customizations: {},
@@ -1807,11 +2037,7 @@ export class ShadowKnightEngine {
           ? parsed.unlockedIds.filter((id): id is string => typeof id === 'string')
           : [];
         const mergedUnlocked = Array.from(
-          new Set(
-            TEMP_UNLOCK_ALL_FOR_TESTING
-              ? [...ALL_ROSTER_IDS, 'blood-fist', 'void-reaper', ...unlocked]
-              : ['blood-fist', 'void-reaper', 'shadow-knight', 'flame-warrior', ...unlocked]
-          )
+          new Set([...BASE_UNLOCKED_ROSTER_IDS, ...unlocked])
         );
         const rawSettings = (parsed.settings ?? {}) as Partial<GameSettings>;
         const btn = rawSettings.buttonSize;
@@ -1825,6 +2051,27 @@ export class ShadowKnightEngine {
           }
         }
         const rawEq = (parsed.equipped ?? {}) as Partial<Record<GearSlot, unknown>>;
+        const sanitizedOwnedEquip: Record<string, number> = {};
+        if (parsed.ownedEquipment && typeof parsed.ownedEquipment === 'object') {
+          for (const [eqId, rawLv] of Object.entries(parsed.ownedEquipment)) {
+            const def = findEquipmentById(eqId);
+            if (def && typeof rawLv === 'number' && Number.isFinite(rawLv) && rawLv >= 1) {
+              sanitizedOwnedEquip[eqId] = Math.min(MAX_EQUIPMENT_LEVEL, Math.floor(rawLv));
+            }
+          }
+        }
+        const sanitizedEqWeaponId =
+          typeof parsed.equippedWeaponId === 'string' &&
+          sanitizedOwnedEquip[parsed.equippedWeaponId] &&
+          findEquipmentById(parsed.equippedWeaponId)?.slot === 'weapon'
+            ? parsed.equippedWeaponId
+            : null;
+        const sanitizedEqArmorId =
+          typeof parsed.equippedArmorId === 'string' &&
+          sanitizedOwnedEquip[parsed.equippedArmorId] &&
+          findEquipmentById(parsed.equippedArmorId)?.slot === 'armor'
+            ? parsed.equippedArmorId
+            : null;
         const sanitizedMissions = sanitizeMissionsState(parsed.missions);
         const knownHeroIds = getAllKnownHeroIds();
         this.saveData = {
@@ -1868,6 +2115,9 @@ export class ShadowKnightEngine {
             parsed.ownedWeapons.includes(parsed.equippedWeapon)
               ? parsed.equippedWeapon
               : null,
+          ownedEquipment: sanitizedOwnedEquip,
+          equippedWeaponId: sanitizedEqWeaponId,
+          equippedArmorId: sanitizedEqArmorId,
           skillTrees: (() => {
             const rawTrees =
               parsed.skillTrees && typeof parsed.skillTrees === 'object'
@@ -2066,7 +2316,9 @@ export class ShadowKnightEngine {
   }
 
   private getEffectiveUltMaxCd(): number {
-    return Math.round(10000 * this.getCooldownMultiplier());
+    const kit = getLegendaryHeroKit(this.hero.id);
+    const baseMs = kit ? kit.ultimate.cooldownMs : 10000;
+    return Math.round(baseMs * this.getCooldownMultiplier());
   }
 
   private addGold(rawAmount: number): number {
@@ -2083,11 +2335,21 @@ export class ShadowKnightEngine {
 
   private getEffectiveSkillMaxCds(): [number, number, number] {
     const m = this.getCooldownMultiplier();
+    const kit = getLegendaryHeroKit(this.hero.id);
+    const slot0Base = kit ? kit.activeSkill.cooldownMs : SKILL_MAX_CDS_MS[0];
     return [
-      Math.round(SKILL_MAX_CDS_MS[0] * m),
+      Math.round(slot0Base * m),
       Math.round(SKILL_MAX_CDS_MS[1] * m),
       Math.round(SKILL_MAX_CDS_MS[2] * m),
     ];
+  }
+
+  private computeLegendarySkillBaseDmg(dmgPct: number): number {
+    const atk = this.hero.baseAttack ?? 280;
+    return Math.max(
+      40,
+      Math.round(atk * 0.42 * dmgPct * (1 + this.upgrades.damage * 0.22))
+    );
   }
 
   private resetWorld(hero: HeroDef, options?: RunStartOptions) {
@@ -2105,8 +2367,13 @@ export class ShadowKnightEngine {
     this.runUpgradeBonus = getHeroUpgradeBonuses(
       sanitizeHeroUpgradeRank(this.saveData.heroUpgrades?.[hero.id])
     );
+    this.runCatalogBonus = getEquippedCatalogBonus(this.saveData);
+    this.runAtkSpeedMult =
+      1 +
+      (this.saveData.equippedWeapon === 'katana' ? 0.2 : 0) +
+      this.runCatalogBonus.attackSpeedPct / 100;
     const maxHp = Math.round(
-      hero.baseHp *
+      (hero.baseHp + this.runCatalogBonus.totalBonusHp) *
         (1 +
           (this.runGearBonus.hpPct +
             this.runSkillBonus.maxHpPct +
@@ -2118,13 +2385,18 @@ export class ShadowKnightEngine {
     this.toastTimerMs = 0;
 
     const weaponGlowColor =
-      getLegendaryWeapon(this.saveData.equippedWeapon)?.glowColor ?? null;
+      this.runCatalogBonus.glowColor ??
+      getLegendaryWeapon(this.saveData.equippedWeapon)?.glowColor ??
+      null;
     const skinDef = getCustomOptionDef(
       this.saveData.customizations[hero.id]?.equipped.skin ?? null
     );
 
     const heroCustom = this.saveData.customizations[hero.id]?.equipped ?? null;
-    const fighterWeapon = hero.weapon ?? getShadowWeaponForHero(hero.id);
+    const fighterWeapon =
+      this.runCatalogBonus.weaponKindOverride ??
+      hero.weapon ??
+      getShadowWeaponForHero(hero.id);
     this.fighter = new FighterRig({
       x: 240,
       y: GROUND_Y,
@@ -2139,6 +2411,12 @@ export class ShadowKnightEngine {
       weaponGlowColor,
     });
 
+    const aegisShield = this.runCatalogBonus.abilities.includes('shield-aegis')
+      ? this.runCatalogBonus.armorItem?.isLegendary
+        ? 650
+        : 380
+      : 0;
+
     this.player = {
       x: 240,
       y: GROUND_Y,
@@ -2148,7 +2426,11 @@ export class ShadowKnightEngine {
       maxHp,
       moveSpeed: Math.round(
         hero.moveSpeed *
-          (1 + (this.runSkillBonus.moveSpeedPct + this.runUpgradeBonus.moveSpeedPct) / 100)
+          (1 +
+            (this.runSkillBonus.moveSpeedPct +
+              this.runUpgradeBonus.moveSpeedPct +
+              this.runCatalogBonus.moveSpeedPct) /
+              100)
       ),
       rage: 100,
       face: 1,
@@ -2169,8 +2451,8 @@ export class ShadowKnightEngine {
       walkPhase: 0,
       ultTimerMs: 0,
       skillCdsMs: [0, 0, 0],
-      shieldHp: 0,
-      maxShieldHp: 0,
+      shieldHp: aegisShield,
+      maxShieldHp: aegisShield,
       speedBoostMs: 0,
       speedBoostPct: 0,
       uniqueSkillCdMs: 0,
@@ -2182,8 +2464,8 @@ export class ShadowKnightEngine {
     this.projectiles = [];
     this.coins = [];
     this.fx = [];
-    this.damageNumbers = [];
-    this.sfParticles = [];
+    for (const d of this.damageNumbers) d.active = false;
+    for (const pt of this.sfParticles) pt.active = false;
     this.sfDecals = [];
     this.sfGhosts = [];
     this.sfFx = [];
@@ -2192,6 +2474,7 @@ export class ShadowKnightEngine {
     this.ultCooldownMs = 0;
     this.redFlash = 0;
     this.ultDark = 0;
+    this.lastHudSignature = '';
     for (const pt of this.particles) pt.active = false;
 
     this.nextEnemyId = 1;
@@ -2267,7 +2550,8 @@ export class ShadowKnightEngine {
     this.projectiles = [];
     this.fx = [];
     this.coins = [];
-    this.sfParticles = [];
+    for (const pt of this.sfParticles) pt.active = false;
+    for (const d of this.damageNumbers) d.active = false;
     this.sfDecals = [];
     this.sfGhosts = [];
     this.sfFx = [];
@@ -2287,6 +2571,11 @@ export class ShadowKnightEngine {
     this.spawnTimerMs = 900;
     if (typeof window !== 'undefined' && window.Game) {
       window.Game.enemies = this.enemies;
+    }
+    if (this.runCatalogBonus.abilities.includes('shield-aegis')) {
+      const aegisShield = this.runCatalogBonus.armorItem?.isLegendary ? 650 : 380;
+      this.player.maxShieldHp = Math.max(this.player.maxShieldHp, aegisShield);
+      this.player.shieldHp = Math.max(this.player.shieldHp, aegisShield);
     }
     this.sound.playLevelUp();
     this.emitHud(true);
@@ -2423,7 +2712,7 @@ export class ShadowKnightEngine {
     this.updateDamageNumbers(dt, dtMs);
 
     this.hudEmitAccumMs += dtMs;
-    if (this.hudEmitAccumMs >= 50) {
+    if (this.hudEmitAccumMs >= 90) {
       this.hudEmitAccumMs = 0;
       this.emitHud(false);
     }
@@ -2485,11 +2774,12 @@ export class ShadowKnightEngine {
         }
       }
 
-      const keptRocks: FallingRock[] = [];
-      for (const rock of this.fallingRocks) {
+      let rockW = 0;
+      for (let i = 0; i < this.fallingRocks.length; i++) {
+        const rock = this.fallingRocks[i];
         if (rock.telegraphMs > 0) {
           rock.telegraphMs = Math.max(0, rock.telegraphMs - dtMs);
-          keptRocks.push(rock);
+          this.fallingRocks[rockW++] = rock;
           continue;
         }
         rock.y += rock.vy * dt;
@@ -2504,9 +2794,9 @@ export class ShadowKnightEngine {
           }
           continue;
         }
-        keptRocks.push(rock);
+        this.fallingRocks[rockW++] = rock;
       }
-      this.fallingRocks = keptRocks;
+      this.fallingRocks.length = rockW;
     }
   }
 
@@ -2519,6 +2809,16 @@ export class ShadowKnightEngine {
     const skill = this.hero.skills[slotIdx];
     if (!skill) return;
 
+    if (slotIdx === 0) {
+      const kit = getLegendaryHeroKit(this.hero.id);
+      if (kit) {
+        this.executeLegendaryActiveSkill(kit);
+        return;
+      }
+    }
+
+    this.atkQueued = false;
+    c.sk = null;
     p.skillCdsMs[slotIdx] = this.getEffectiveSkillMaxCds()[slotIdx];
     const ax = this.getMoveAxis();
     if (Math.abs(ax) > 0.15) {
@@ -3044,6 +3344,484 @@ export class ShadowKnightEngine {
     this.emitHud(true);
   }
 
+  private executeLegendaryActiveSkill(kit: LegendaryHeroKit) {
+    const c = this.fighter;
+    const p = this.player;
+    const spec = kit.activeSkill;
+
+    this.atkQueued = false;
+    c.sk = null;
+    p.skillCdsMs[0] = this.getEffectiveSkillMaxCds()[0];
+    const ax = this.getMoveAxis();
+    if (Math.abs(ax) > 0.15) {
+      c.f = ax > 0 ? 1 : -1;
+      p.face = c.f;
+    }
+
+    const col = spec.color;
+    const dmg = this.computeLegendarySkillBaseDmg(spec.dmgPct);
+    const ignoreDef = spec.ignoreDefPct ?? 0;
+
+    switch (kit.heroId) {
+      case 'shadow-king': {
+        c.sk = SK_WAVE;
+        c.set('attack');
+        const destX = Math.max(64, Math.min(WORLD_W - 64, p.x + c.f * 135));
+        this.sfGhosts.push({
+          snap: {
+            x: c.x,
+            y: c.y,
+            f: c.f,
+            scale: 1,
+            t: c.t,
+            pose: { ...c.pose },
+            el: c.el,
+            heroId: c.heroId,
+            custom: c.custom,
+            weapon: c.weapon,
+          },
+          age: 0,
+          life: 0.45,
+        });
+        c.x = destX;
+        p.x = destX;
+        p.invulnMs = Math.max(p.invulnMs, 280);
+        this.projectiles.push({
+          id: this.nextProjectileId++,
+          x: destX + c.f * 32,
+          y: p.y - 34,
+          vx: c.f * 720,
+          vy: 0,
+          dmg: Math.round(dmg * 0.7),
+          color: col,
+          fromPlayer: true,
+          isSkill: true,
+          lifeMs: 800,
+          pierce: true,
+          wave: true,
+          ignoreDefPct: ignoreDef,
+        });
+        for (const e of this.enemies) {
+          if (!e.dead && e.hp > 0 && Math.abs(e.x - destX) < 175) {
+            this.damageEnemy(e, dmg, c.f, true, true, ignoreDef);
+          }
+        }
+        this.spawnBurst(destX + c.f * 40, p.y - 34, col, 16);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 7);
+        break;
+      }
+      case 'dragon-slayer': {
+        c.sk = getComboDef('spear', 2);
+        c.set('attack');
+        c.vx = c.f * SF_SCALE * 16;
+        p.invulnMs = Math.max(p.invulnMs, 260);
+        for (const e of this.enemies) {
+          if (!e.dead && e.hp > 0) {
+            const dx = (e.x - p.x) * c.f;
+            if (dx > -25 && dx < 280) {
+              this.damageEnemy(e, dmg, c.f, true, true, ignoreDef);
+              e.burnMs = Math.max(e.burnMs, spec.burnMs ?? 2400);
+              e.burnDmg = Math.max(e.burnDmg, Math.round(dmg * 0.16));
+            }
+          }
+        }
+        this.fx.push({
+          kind: 'ring',
+          x: p.x + c.f * 120,
+          y: p.y - 30,
+          face: c.f,
+          radius: 18,
+          maxRadius: 165,
+          dmg: 0,
+          color: col,
+          lifeMs: 360,
+          maxLifeMs: 360,
+          tickAccumMs: 0,
+          done: true,
+        });
+        this.spawnBurst(p.x + c.f * 95, p.y - 34, spec.secondaryColor, 16);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 7);
+        break;
+      }
+      case 'ice-reaper': {
+        c.sk = getComboDef('scythe', 2);
+        c.set('attack');
+        this.fx.push({
+          kind: 'ring',
+          x: p.x + c.f * 75,
+          y: p.y - 30,
+          face: c.f,
+          radius: 18,
+          maxRadius: 210,
+          dmg,
+          freeze: true,
+          slowMs: 2800,
+          color: col,
+          secondaryColor: spec.secondaryColor,
+          lifeMs: 420,
+          maxLifeMs: 420,
+          tickAccumMs: 0,
+          done: false,
+        });
+        this.spawnBurst(p.x + c.f * 75, p.y - 34, spec.secondaryColor, 18);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 6);
+        break;
+      }
+      case 'flame-warrior': {
+        c.sk = getComboDef('sword', 2);
+        c.set('attack');
+        this.projectiles.push({
+          id: this.nextProjectileId++,
+          x: p.x + c.f * 36,
+          y: p.y - 34,
+          vx: c.f * 700,
+          vy: 0,
+          dmg,
+          color: col,
+          fromPlayer: true,
+          isSkill: true,
+          lifeMs: 880,
+          pierce: true,
+          wave: true,
+          burnMs: spec.burnMs ?? 2800,
+          burnDmg: Math.round(dmg * 0.18),
+        });
+        for (const e of this.enemies) {
+          if (!e.dead && e.hp > 0 && Math.abs(e.x - p.x) < 170) {
+            this.damageEnemy(e, Math.round(dmg * 0.45), c.f, true, true);
+            e.burnMs = Math.max(e.burnMs, spec.burnMs ?? 2800);
+            e.burnDmg = Math.max(e.burnDmg, Math.round(dmg * 0.18));
+          }
+        }
+        this.spawnBurst(p.x + c.f * 52, p.y - 36, col, 16);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 7);
+        break;
+      }
+      case 'demon-hunter': {
+        const ahead = this.enemies
+          .filter((e) => !e.dead && e.hp > 0 && Math.abs(e.x - p.x) < 420)
+          .sort((a, b) => Math.abs(a.x - p.x) - Math.abs(b.x - p.x))[0];
+        const destX = Math.max(
+          64,
+          Math.min(WORLD_W - 64, ahead ? ahead.x + c.f * 54 : p.x + c.f * 240)
+        );
+        const minX = Math.min(p.x, destX) - 48;
+        const maxX = Math.max(p.x, destX) + 64;
+        this.sfGhosts.push({
+          snap: {
+            x: c.x,
+            y: c.y,
+            f: c.f,
+            scale: 1,
+            t: c.t,
+            pose: { ...c.pose },
+            el: c.el,
+            heroId: c.heroId,
+            custom: c.custom,
+            weapon: c.weapon,
+          },
+          age: 0,
+          life: 0.38,
+        });
+        c.x = destX;
+        p.x = destX;
+        p.invulnMs = Math.max(p.invulnMs, 340);
+        c.sk = getComboDef('daggers', 2);
+        c.set('attack');
+        for (const e of this.enemies) {
+          if (!e.dead && e.hp > 0 && e.x >= minX && e.x <= maxX) {
+            this.damageEnemy(e, dmg, c.f, true, true);
+            e.stunMs = Math.max(e.stunMs, e.kind === 'boss' ? 500 : spec.stunMs ?? 1000);
+          }
+        }
+        this.spawnBurst(destX, p.y - 34, col, 16);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 6);
+        break;
+      }
+      case 'holy-knight': {
+        c.set('cast');
+        c.tick = 0;
+        c.beamOn = false;
+        const healAmt = Math.round(p.maxHp * (spec.healPct ?? 0.12));
+        p.hp = Math.min(p.maxHp, p.hp + healAmt);
+        const shield = spec.shieldHp ?? 240;
+        p.shieldHp = Math.max(p.shieldHp, shield);
+        p.maxShieldHp = Math.max(p.maxShieldHp, shield);
+        this.sound.playHealOrb();
+        this.spawnDamageNumber(p.x, p.y - 102, `+${healAmt} HP`, '#4ade80', 760, false);
+        this.fx.push({
+          kind: 'sanctuary',
+          x: p.x,
+          y: p.y - 26,
+          face: c.f,
+          radius: 26,
+          maxRadius: 215,
+          dmg,
+          stunMs: spec.stunMs ?? 900,
+          color: col,
+          secondaryColor: spec.secondaryColor,
+          lifeMs: 520,
+          maxLifeMs: 520,
+          tickAccumMs: 0,
+          done: false,
+        });
+        this.spawnBurst(p.x, p.y - 30, spec.secondaryColor, 18);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 7);
+        break;
+      }
+      case 'death-knight': {
+        c.sk = getComboDef('sword', 2);
+        c.set('attack');
+        let totalDealt = 0;
+        for (const e of this.enemies) {
+          if (!e.dead && e.hp > 0 && Math.abs(e.x - p.x) < 225) {
+            const before = e.hp;
+            this.damageEnemy(e, dmg, c.f, true, true);
+            totalDealt += Math.max(0, before - e.hp);
+            e.slowMs = Math.max(e.slowMs ?? 0, spec.slowMs ?? 2200);
+          }
+        }
+        if (totalDealt > 0) {
+          const steal = Math.max(18, Math.round(totalDealt * (spec.lifestealPct ?? 0.14)));
+          p.hp = Math.min(p.maxHp, p.hp + steal);
+          this.spawnDamageNumber(p.x, p.y - 100, `+${steal}`, '#c084fc', 720, false);
+        }
+        this.fx.push({
+          kind: 'ring',
+          x: p.x,
+          y: p.y - 26,
+          face: c.f,
+          radius: 18,
+          maxRadius: 215,
+          dmg: 0,
+          color: col,
+          lifeMs: 380,
+          maxLifeMs: 380,
+          tickAccumMs: 0,
+          done: true,
+        });
+        this.spawnBurst(p.x + c.f * 50, p.y - 34, col, 18);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 7);
+        break;
+      }
+      case 'thunder-lord': {
+        c.sk = getComboDef('hammer', 2);
+        c.set('attack');
+        const nearby = this.enemies
+          .filter((e) => !e.dead && e.hp > 0 && Math.abs(e.x - p.x) < 440)
+          .sort((a, b) => Math.abs(a.x - p.x) - Math.abs(b.x - p.x))
+          .slice(0, 5);
+        const pts: Array<{ x: number; y: number }> = [{ x: p.x, y: p.y - 36 }];
+        for (const e of nearby) {
+          const cy = e.kind === 'bat' ? e.y : GROUND_Y - e.h * 0.5;
+          pts.push({ x: e.x, y: cy });
+          this.damageEnemy(e, dmg, c.f, true, true);
+          e.stunMs = Math.max(e.stunMs, e.kind === 'boss' ? 700 : spec.stunMs ?? 1400);
+        }
+        if (pts.length === 1) {
+          pts.push({ x: p.x + c.f * 240, y: p.y - 36 });
+        }
+        this.fx.push({
+          kind: 'lightning',
+          x: nearby[0]?.x ?? p.x + c.f * 130,
+          y: GROUND_Y,
+          face: c.f,
+          radius: 0,
+          color: col,
+          lifeMs: 340,
+          maxLifeMs: 340,
+          tickAccumMs: 0,
+          done: false,
+        });
+        this.fx.push({
+          kind: 'chain',
+          x: p.x,
+          y: p.y - 36,
+          face: c.f,
+          radius: 0,
+          color: spec.secondaryColor,
+          points: pts,
+          lifeMs: 360,
+          maxLifeMs: 360,
+          tickAccumMs: 0,
+          done: false,
+        });
+        this.spawnBurst(p.x + c.f * 80, p.y - 32, spec.secondaryColor, 16);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 9);
+        break;
+      }
+      case 'phoenix-knight': {
+        c.sk = getComboDef('sword', 2);
+        c.set('attack');
+        c.vx = c.f * SF_SCALE * 17;
+        p.speedBoostPct = Math.max(p.speedBoostPct, spec.speedBoostPct ?? 25);
+        p.speedBoostMs = Math.max(p.speedBoostMs, spec.speedBoostMs ?? 3200);
+        this.projectiles.push({
+          id: this.nextProjectileId++,
+          x: p.x + c.f * 28,
+          y: p.y - 36,
+          vx: c.f * 740,
+          vy: 0,
+          dmg: Math.round(dmg * 0.65),
+          color: col,
+          fromPlayer: true,
+          isSkill: true,
+          lifeMs: 820,
+          pierce: true,
+          wave: true,
+          burnMs: spec.burnMs ?? 2600,
+          burnDmg: Math.round(dmg * 0.16),
+        });
+        for (const e of this.enemies) {
+          if (!e.dead && e.hp > 0 && Math.abs(e.x - p.x) < 200) {
+            this.damageEnemy(e, dmg, c.f, true, true);
+            e.burnMs = Math.max(e.burnMs, spec.burnMs ?? 2600);
+            e.burnDmg = Math.max(e.burnDmg, Math.round(dmg * 0.16));
+          }
+        }
+        this.spawnBurst(p.x, p.y - 36, spec.secondaryColor, 18);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 7);
+        break;
+      }
+      case 'void-warrior':
+      default: {
+        c.sk = getComboDef('blade', 2);
+        c.set('attack');
+        const destX = Math.max(64, Math.min(WORLD_W - 64, p.x + c.f * 165));
+        const minX = Math.min(p.x, destX) - 55;
+        const maxX = Math.max(p.x, destX) + 75;
+        this.sfGhosts.push({
+          snap: {
+            x: c.x,
+            y: c.y,
+            f: c.f,
+            scale: 1,
+            t: c.t,
+            pose: { ...c.pose },
+            el: c.el,
+            heroId: c.heroId,
+            custom: c.custom,
+            weapon: c.weapon,
+          },
+          age: 0,
+          life: 0.44,
+        });
+        c.x = destX;
+        p.x = destX;
+        p.invulnMs = Math.max(p.invulnMs, 320);
+        for (const e of this.enemies) {
+          if (!e.dead && e.hp > 0 && e.x >= minX && e.x <= maxX) {
+            this.damageEnemy(e, dmg, c.f, true, true, ignoreDef);
+            e.slowMs = Math.max(e.slowMs ?? 0, spec.slowMs ?? 2000);
+          }
+        }
+        this.fx.push({
+          kind: 'eclipse',
+          x: destX,
+          y: p.y - 32,
+          face: c.f,
+          radius: 20,
+          maxRadius: 195,
+          dmg: 0,
+          color: col,
+          secondaryColor: spec.secondaryColor,
+          lifeMs: 360,
+          maxLifeMs: 360,
+          tickAccumMs: 0,
+          done: true,
+        });
+        this.spawnBurst(destX, p.y - 34, col, 18);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 7);
+        break;
+      }
+    }
+
+    this.sound.playLegendaryActiveSkill(kit.heroId);
+    this.recordMissionProgress('skills', 1);
+    this.emitHud(true);
+  }
+
+  private executeLegendaryUltimate(kit: LegendaryHeroKit) {
+    const c = this.fighter;
+    const p = this.player;
+    const ult = kit.ultimate;
+
+    const maxCd = this.getEffectiveUltMaxCd();
+    this.ultCooldownMs = maxCd;
+    p.rage = 0;
+    p.ultTimerMs = ult.durationMs;
+    p.invulnMs = Math.max(p.invulnMs, ult.durationMs + 250);
+    this.atkQueued = false;
+    c.sk = null;
+    c.set('spin');
+    c.tick = 0;
+    c.blast = false;
+
+    const ax = this.getMoveAxis();
+    if (Math.abs(ax) > 0.15) {
+      c.f = ax > 0 ? 1 : -1;
+      p.face = c.f;
+    }
+
+    const totalDmg = this.computeLegendarySkillBaseDmg(ult.dmgPct);
+    const tickDmg = Math.max(60, Math.round(totalDmg * 0.25));
+
+    if (ult.healPct && ult.healPct > 0) {
+      const healAmt = Math.round(p.maxHp * ult.healPct);
+      p.hp = Math.min(p.maxHp, p.hp + healAmt);
+      this.sound.playHealOrb();
+      this.spawnDamageNumber(p.x, p.y - 108, `+${healAmt} HP`, '#4ade80', 850, true);
+    }
+    if (ult.shieldHp && ult.shieldHp > 0) {
+      p.shieldHp = Math.max(p.shieldHp, ult.shieldHp);
+      p.maxShieldHp = Math.max(p.maxShieldHp, ult.shieldHp);
+    }
+    if (ult.speedBoostPct && ult.speedBoostMs) {
+      p.speedBoostPct = Math.max(p.speedBoostPct, ult.speedBoostPct);
+      p.speedBoostMs = Math.max(p.speedBoostMs, ult.speedBoostMs);
+    }
+
+    const anchorX =
+      ult.fxKind === 'void_eclipse' || ult.fxKind === 'fire_tornado'
+        ? Math.max(120, Math.min(WORLD_W - 120, p.x + c.f * 150))
+        : p.x;
+
+    this.fx.push({
+      kind: ult.fxKind,
+      x: anchorX,
+      y: p.y - 34,
+      face: c.f,
+      radius: ult.fxKind === 'void_eclipse' ? 350 : 420,
+      maxRadius: 440,
+      dmg:
+        ult.fxKind === 'hell_chains' || ult.fxKind === 'void_eclipse'
+          ? totalDmg
+          : tickDmg,
+      color: ult.color,
+      secondaryColor: ult.secondaryColor,
+      freeze: Boolean(ult.freezeMs),
+      stunMs: ult.stunMs,
+      slowMs: ult.slowMs,
+      burnMs: ult.burnMs,
+      burnDmg: ult.burnMs ? Math.round(totalDmg * 0.08) : undefined,
+      lifestealPct: ult.lifestealPct,
+      ignoreDefPct: ult.ignoreDefPct,
+      lifeMs: ult.durationMs,
+      maxLifeMs: ult.durationMs,
+      tickAccumMs: 280,
+      done: false,
+    });
+
+    this.showToast(`${ult.name.toUpperCase()} · ${ult.subLabel.toUpperCase()}!`, ult.color);
+    this.hitstopMs = 85;
+    this.shakeIntensity = Math.max(this.shakeIntensity, 12);
+    this.spawnBurst(p.x, p.y - 36, ult.color, 22);
+    this.sound.playLegendaryUltimate(kit.heroId);
+    this.vibrate(110);
+    this.recordMissionProgress('ultimates', 1);
+    this.emitHud(true);
+  }
+
   private executeUniqueSkill() {
     if (this.status !== 'PLAYING') return;
     const c = this.fighter;
@@ -3067,6 +3845,8 @@ export class ShadowKnightEngine {
       p.face = c.f;
     }
 
+    this.atkQueued = false;
+    c.sk = null;
     const col = skill.color;
     const col2 = skill.secondaryColor;
     const combatDmg = Math.round(stats.scaledDamage * 3.6);
@@ -3074,43 +3854,20 @@ export class ShadowKnightEngine {
     if (stats.shieldHp > 0) {
       p.shieldHp = Math.min(stats.shieldHp * 2, p.shieldHp + stats.shieldHp);
       p.maxShieldHp = Math.max(p.maxShieldHp, p.shieldHp);
-      this.damageNumbers.push({
-        x: p.x,
-        y: p.y - 88,
-        text: `+${stats.shieldHp} SHIELD`,
-        color: '#38bdf8',
-        big: true,
-        lifeMs: 850,
-        maxLifeMs: 850,
-      });
+      this.spawnDamageNumber(p.x, p.y - 88, `+${stats.shieldHp} SHIELD`, '#38bdf8', 850, true);
     }
 
     if (stats.healPct > 0) {
       const healAmt = Math.max(1, Math.round(p.maxHp * stats.healPct));
       p.hp = Math.min(p.maxHp, p.hp + healAmt);
       this.sound.playHealOrb();
-      this.damageNumbers.push({
-        x: p.x,
-        y: p.y - 110,
-        text: `+${healAmt} HP`,
-        color: '#44ff88',
-        big: true,
-        lifeMs: 850,
-        maxLifeMs: 850,
-      });
+      this.spawnDamageNumber(p.x, p.y - 110, `+${healAmt} HP`, '#44ff88', 850, true);
     }
 
     if (stats.speedBoostMs > 0 && stats.speedBoostPct > 0) {
       p.speedBoostPct = Math.max(p.speedBoostPct, stats.speedBoostPct);
       p.speedBoostMs = Math.max(p.speedBoostMs, stats.speedBoostMs);
-      this.damageNumbers.push({
-        x: p.x,
-        y: p.y - 66,
-        text: `SPEED +${stats.speedBoostPct}%`,
-        color: '#7dd3fc',
-        lifeMs: 800,
-        maxLifeMs: 800,
-      });
+      this.spawnDamageNumber(p.x, p.y - 66, `SPEED +${stats.speedBoostPct}%`, '#7dd3fc', 800, false);
     }
 
     switch (skill.effectType) {
@@ -3813,15 +4570,20 @@ export class ShadowKnightEngine {
     if (c.state !== 'spin' && this.ultCooldownMs > 0) {
       this.ultCooldownMs = Math.max(0, this.ultCooldownMs - dtMs);
     }
+    const legUltKit = getLegendaryHeroKit(this.hero.id);
+    const ultDurationSec = legUltKit ? legUltKit.ultimate.durationMs / 1000 : 1.6;
     const ultMaxCd = this.getEffectiveUltMaxCd();
     p.rage =
       c.state === 'spin'
         ? 100
         : Math.max(0, Math.min(100, Math.round((1 - this.ultCooldownMs / Math.max(1, ultMaxCd)) * 100)));
-    p.ultTimerMs = c.state === 'spin' ? Math.max(0, Math.round((1.6 - c.st) * 1000)) : 0;
+    p.ultTimerMs =
+      c.state === 'spin'
+        ? Math.max(0, Math.round((ultDurationSec - c.st) * 1000))
+        : 0;
 
     c.t += dt;
-    c.st += dt;
+    c.st += dt * (c.state === 'attack' ? this.runAtkSpeedMult : 1);
     c.flash = Math.max(0, c.flash - dt);
     if (c.ground) c.dj = false;
 
@@ -3889,7 +4651,7 @@ export class ShadowKnightEngine {
           c.pose = poseLerp(A.strike, idlePose(c.t, c.weapon, c.heroId), easeOutCubic((t - 0.55) / 0.45));
         }
         c.vx *= Math.exp(-dt * 10);
-        const chain = !c.sk && this.atkQueued && c.combo < 2 && t > 0.55;
+        const chain = !c.sk && (this.atkQueued || this.held.attack) && c.combo < 2 && t > 0.55;
         if (chain) {
           normPose(c.pose);
           this.atkQueued = false;
@@ -3913,7 +4675,7 @@ export class ShadowKnightEngine {
         c.blend(P_DASH, dt, 30);
         c.gt -= dt;
         if (c.gt <= 0) {
-          c.gt = 0.03;
+          c.gt = 0.04;
           this.sfGhosts.push({
             snap: {
               x: c.x,
@@ -3928,7 +4690,7 @@ export class ShadowKnightEngine {
               weapon: c.weapon,
             },
             age: 0,
-            life: 0.32,
+            life: 0.28,
           });
         }
         if (c.st > 0.2) {
@@ -3947,17 +4709,14 @@ export class ShadowKnightEngine {
           if (c.tick <= 0) {
             c.tick = 0.09;
             const by = joints(c, SF_SCALE).hR[1];
-            let hit = false;
             for (const e of this.enemies) {
               if (e.dead || e.hp <= 0) continue;
               const dx = (e.x - c.x) * c.f;
               const ey = e.kind === 'bat' ? e.y : e.rig.y - SF_SCALE * 2.4 * e.rig.scale;
               if (dx > 0 && dx < LOGICAL_W * 1.1 && Math.abs(ey - by) < SF_SCALE * 2.6) {
                 this.damageEnemy(e, (54 + Math.random() * 18) | 0, c.f, false, true);
-                hit = true;
               }
             }
-            if (hit) this.shakeIntensity = Math.max(this.shakeIntensity, 3);
           }
         }
         if (c.st > 0.72) {
@@ -3990,6 +4749,59 @@ export class ShadowKnightEngine {
         break;
       }
       case 'spin': {
+        const kit = getLegendaryHeroKit(this.hero.id);
+        if (kit) {
+          const durSec = kit.ultimate.durationMs / 1000;
+          const prog = Math.min(1, c.st / Math.max(0.4, durSec));
+          if (kit.heroId === 'phoenix-knight' || kit.heroId === 'void-warrior') {
+            c.vx = ax * SF_SCALE * 6;
+            c.pose = {
+              ...P_RAISE,
+              lean: -0.22 + Math.sin(c.st * 10) * 0.08,
+              uaL: -2.4,
+              faL: -2.5,
+              sw: 2.8 + Math.sin(c.st * 8) * 0.3,
+            };
+          } else if (kit.heroId === 'holy-knight' || kit.heroId === 'shadow-king') {
+            c.vx = ax * SF_SCALE * 3;
+            c.pose = prog < 0.38 ? { ...P_RAISE } : { ...P_CAST, lean: 0.32 };
+          } else if (kit.heroId === 'demon-hunter' || kit.heroId === 'dragon-slayer') {
+            c.vx = c.f * SF_SCALE * (prog < 0.45 ? 10 : 2);
+            c.pose = {
+              lean: 0.42,
+              head: -0.15,
+              uaR: 1.5,
+              faR: 1.55,
+              uaL: -1.1,
+              faL: -0.6,
+              thR: 0.85,
+              shR: 0.2,
+              thL: -0.7,
+              shL: -0.4,
+              sw: c.st * 22,
+            };
+          } else {
+            c.vx = ax * SF_SCALE * 4;
+            c.pose = {
+              lean: 0.16,
+              head: -0.12,
+              uaR: 1.4,
+              faR: 1.5,
+              uaL: -1.1,
+              faL: -0.7,
+              thR: 0.6,
+              shR: 0.12,
+              thL: -0.5,
+              shL: -0.35,
+              sw: c.st * 24,
+            };
+          }
+          if (c.st > durSec) {
+            normPose(c.pose);
+            c.set('idle');
+          }
+          break;
+        }
         c.vx = ax * SF_SCALE * 5;
         c.pose = {
           lean: 0.2,
@@ -4058,7 +4870,7 @@ export class ShadowKnightEngine {
     c.phys(dt, GROUND_Y, SF_SCALE);
     c.x = Math.max(48, Math.min(WORLD_W - 48, c.x));
     c.custom = this.saveData.customizations[this.hero.id]?.equipped ?? null;
-    updCloth(c, GROUND_Y, SF_SCALE);
+    updCloth(c, GROUND_Y, SF_SCALE, dt);
 
     // Sync ShadowKnightEngine Player state for HUD, coins, hazards, and camera
     p.x = c.x;
@@ -4115,14 +4927,14 @@ export class ShadowKnightEngine {
       dur: A.dur * 0.2,
       c: c.el,
     });
-    if (c.weapon === 'fist' || c.weapon === 'hammer') {
+    if (c.weapon === 'fist' || c.weapon === 'hammer' || c.weapon === 'axe') {
       this.sfFx.push({
         t: 'ring',
         x: j.hR[0],
         y: j.hR[1],
         f: c.f,
         r0: SF_SCALE * 0.25,
-        r1: SF_SCALE * (c.weapon === 'hammer' ? 3.0 : A.big ? 2.4 : 1.9),
+        r1: SF_SCALE * (c.weapon === 'hammer' || c.weapon === 'axe' ? 3.0 : A.big ? 2.4 : 1.9),
         age: 0,
         life: 0.24,
         c: c.el,
@@ -4172,7 +4984,6 @@ export class ShadowKnightEngine {
         : A.big
         ? 4.8
         : 4;
-    let hit = false;
     for (const e of this.enemies) {
       if (e.dead || e.hp <= 0) continue;
       const dx = (e.x - c.x) * c.f;
@@ -4184,38 +4995,116 @@ export class ShadowKnightEngine {
       ) {
         const base = ((A.big ? 190 : 105) + Math.random() * 30) | 0;
         this.damageEnemy(e, base, c.f, Boolean(A.big), false);
-        hit = true;
       }
-    }
-    if (hit) {
-      this.hitstopMs = A.big ? 90 : 50;
-      this.shakeIntensity = Math.max(this.shakeIntensity, A.big ? 9 : 4);
     }
     this.sound.playSlash(((c.combo % 3) + 1) as 1 | 2 | 3);
   }
 
+  private spawnSfParticle(
+    t: 'blood' | 'spark',
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    life: number,
+    max: number,
+    r: number,
+    c?: string
+  ) {
+    const pool = this.sfParticles;
+    const len = pool.length;
+    for (let i = 0; i < len; i++) {
+      const idx = (this.sfParticleCursor + i) % len;
+      const pt = pool[idx];
+      if (!pt.active) {
+        this.sfParticleCursor = (idx + 1) % len;
+        pt.active = true;
+        pt.t = t;
+        pt.x = x;
+        pt.y = y;
+        pt.vx = vx;
+        pt.vy = vy;
+        pt.life = life;
+        pt.max = max;
+        pt.r = r;
+        pt.c = c;
+        return;
+      }
+    }
+    const pt = pool[this.sfParticleCursor];
+    this.sfParticleCursor = (this.sfParticleCursor + 1) % len;
+    pt.active = true;
+    pt.t = t;
+    pt.x = x;
+    pt.y = y;
+    pt.vx = vx;
+    pt.vy = vy;
+    pt.life = life;
+    pt.max = max;
+    pt.r = r;
+    pt.c = c;
+  }
+
+  private spawnDamageNumber(
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    lifeMs: number,
+    big = false
+  ) {
+    const pool = this.damageNumbers;
+    const len = pool.length;
+    for (let i = 0; i < len; i++) {
+      const idx = (this.damageNumberCursor + i) % len;
+      const d = pool[idx];
+      if (!d.active) {
+        this.damageNumberCursor = (idx + 1) % len;
+        d.active = true;
+        d.x = x;
+        d.y = y;
+        d.text = text;
+        d.color = color;
+        d.big = big;
+        d.lifeMs = lifeMs;
+        d.maxLifeMs = lifeMs;
+        return;
+      }
+    }
+    const d = pool[this.damageNumberCursor];
+    this.damageNumberCursor = (this.damageNumberCursor + 1) % len;
+    d.active = true;
+    d.x = x;
+    d.y = y;
+    d.text = text;
+    d.color = color;
+    d.big = big;
+    d.lifeMs = lifeMs;
+    d.maxLifeMs = lifeMs;
+  }
+
   private updateShadowWorld(dt: number) {
-    for (const pr of this.sfProjs) {
+    let projW = 0;
+    for (let i = 0; i < this.sfProjs.length; i++) {
+      const pr = this.sfProjs[i];
       if (pr.t === 'wave') {
         pr.x += pr.vx * dt;
         pr.life = (pr.life ?? 0) - dt;
-        this.sfParticles.push({
-          t: 'spark',
-          x: pr.x,
-          y: pr.y + (-1.5 + Math.random() * 3) * SF_SCALE,
-          vx: -pr.vx * 0.1,
-          vy: (-1 + Math.random() * 2) * SF_SCALE,
-          life: 0.3,
-          max: 0.3,
-          r: SF_SCALE * 0.08,
-          c: this.activeElement.c1,
-        });
+        this.spawnSfParticle(
+          'spark',
+          pr.x,
+          pr.y + (-1.5 + Math.random() * 3) * SF_SCALE,
+          -pr.vx * 0.1,
+          (-1 + Math.random() * 2) * SF_SCALE,
+          0.3,
+          0.3,
+          SF_SCALE * 0.08,
+          this.activeElement.c1
+        );
         for (const e of this.enemies) {
           if (!e.dead && e.hp > 0 && !pr.hits?.has(e.id) && Math.abs(e.x - pr.x) < SF_SCALE * 1.7 + e.w * 0.25) {
             pr.hits?.add(e.id);
             this.damageEnemy(e, (210 + Math.random() * 45) | 0, pr.f, true, true);
-            this.hitstopMs = Math.max(this.hitstopMs, 40);
-            this.shakeIntensity = Math.max(this.shakeIntensity, 5);
           }
         }
       } else if (pr.t === 'spear') {
@@ -4223,7 +5112,6 @@ export class ShadowKnightEngine {
         pr.y += pr.vy * dt;
         if (pr.y >= GROUND_Y) {
           pr.dead = true;
-          this.shakeIntensity = Math.max(this.shakeIntensity, 3);
           this.sfFx.push({
             t: 'ring',
             x: pr.x,
@@ -4236,18 +5124,18 @@ export class ShadowKnightEngine {
             c: this.activeElement,
             flat: 0.3,
           });
-          for (let i = 0; i < 10; i++) {
-            this.sfParticles.push({
-              t: 'spark',
-              x: pr.x,
-              y: GROUND_Y,
-              vx: SF_SCALE * (-8 + Math.random() * 16),
-              vy: -SF_SCALE * (3 + Math.random() * 9),
-              life: 0.4,
-              max: 0.4,
-              r: SF_SCALE * 0.09,
-              c: this.activeElement.c1,
-            });
+          for (let j = 0; j < 6; j++) {
+            this.spawnSfParticle(
+              'spark',
+              pr.x,
+              GROUND_Y,
+              SF_SCALE * (-8 + Math.random() * 16),
+              -SF_SCALE * (3 + Math.random() * 9),
+              0.4,
+              0.4,
+              SF_SCALE * 0.09,
+              this.activeElement.c1
+            );
           }
           for (const e of this.enemies) {
             if (!e.dead && e.hp > 0 && Math.abs(e.x - pr.x) < SF_SCALE * 2.1 + e.w * 0.25) {
@@ -4262,16 +5150,21 @@ export class ShadowKnightEngine {
           }
         }
       }
+      if (!pr.dead && (pr.life === undefined || pr.life > 0)) {
+        this.sfProjs[projW++] = pr;
+      }
     }
-    this.sfProjs = this.sfProjs.filter((p) => !p.dead && (p.life === undefined || p.life > 0));
+    this.sfProjs.length = projW;
 
-    for (const p of this.sfParticles) {
+    for (let i = 0; i < this.sfParticles.length; i++) {
+      const p = this.sfParticles[i];
+      if (!p.active) continue;
       p.vy += SF_SCALE * (p.t === 'blood' ? 40 : 18) * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.life -= dt;
       if (p.t === 'blood' && p.y >= GROUND_Y) {
-        p.life = 0;
+        p.active = false;
         if (Math.random() < 0.35) {
           this.sfDecals.push({
             x: p.x,
@@ -4280,18 +5173,30 @@ export class ShadowKnightEngine {
           });
           if (this.sfDecals.length > 40) this.sfDecals.shift();
         }
+      } else if (p.life <= 0) {
+        p.active = false;
       }
     }
-    this.sfParticles = this.sfParticles.filter((p) => p.life > 0);
-    if (this.sfParticles.length > 260) {
-      this.sfParticles.splice(0, this.sfParticles.length - 260);
+
+    let fxW = 0;
+    for (let i = 0; i < this.sfFx.length; i++) {
+      const f = this.sfFx[i];
+      f.age += dt;
+      if (f.age < f.life) {
+        this.sfFx[fxW++] = f;
+      }
     }
+    this.sfFx.length = fxW;
 
-    for (const f of this.sfFx) f.age += dt;
-    this.sfFx = this.sfFx.filter((f) => f.age < f.life);
-
-    for (const g of this.sfGhosts) g.age += dt;
-    this.sfGhosts = this.sfGhosts.filter((g) => g.age < g.life);
+    let ghostW = 0;
+    for (let i = 0; i < this.sfGhosts.length; i++) {
+      const g = this.sfGhosts[i];
+      g.age += dt;
+      if (g.age < g.life) {
+        this.sfGhosts[ghostW++] = g;
+      }
+    }
+    this.sfGhosts.length = ghostW;
   }
 
   private damageEnemy(
@@ -4313,37 +5218,61 @@ export class ShadowKnightEngine {
     const heavy = typeof dirOrColor === 'number' ? heavyOrProc : false;
     const isProc = typeof dirOrColor === 'string' ? heavyOrProc : false;
 
-    const heroAtkScale = (this.hero.baseAttack ?? 245) / 245;
-    let scaledDmg =
-      baseDmg *
-      heroAtkScale *
-      (1 +
-        this.upgrades.damage * 0.2 +
-        (this.runGearBonus.atkPct +
-          this.runSkillBonus.dmgPct +
-          this.runUpgradeBonus.atkPct) /
-          100);
-    if (isSkill && this.runSkillBonus.skillDmgPct > 0) {
-      scaledDmg *= 1 + this.runSkillBonus.skillDmgPct / 100;
+    const abilities = this.runCatalogBonus.abilities;
+    // Combat Formula: Base Damage + Weapon Damage + Character Bonus + Skill Bonus = Total Damage
+    const baseDamage = baseDmg;
+    const weaponDamage =
+      this.runCatalogBonus.totalFlatDamage +
+      (this.saveData.equippedWeapon === 'sword' ? 35 : this.saveData.equippedWeapon ? 20 : 0) +
+      (this.saveData.equipped.w ? 18 : 0);
+    const characterBonus = Math.max(
+      0,
+      Math.round(
+        ((this.hero.baseAttack ?? 245) *
+          (1 +
+            (this.runUpgradeBonus.atkPct +
+              this.runSkillBonus.dmgPct +
+              this.upgrades.damage * 20) /
+              100) -
+          200) *
+          0.45
+      )
+    );
+    const skillBonusPct =
+      (this.runGearBonus.atkPct + this.runUpgradeBonus.atkPct + this.runSkillBonus.dmgPct) / 100 +
+      (isSkill ? this.runSkillBonus.skillDmgPct / 100 : 0) +
+      (this.fighter.state === 'spin' ? 0.35 : 0) +
+      (this.saveData.equippedWeapon === 'sword' ? 0.15 : 0);
+    const preSkillTotal = baseDamage + weaponDamage + characterBonus;
+    const skillBonus = Math.round(preSkillTotal * skillBonusPct);
+    let scaledDmg = baseDamage + weaponDamage + characterBonus + skillBonus;
+
+    if (abilities.includes('shadow-execute') && e.hp < e.maxHp * 0.45) {
+      scaledDmg *= 1.25;
     }
-    if (this.fighter.state === 'spin') {
-      scaledDmg *= 1.35;
-    }
-    if (this.saveData.equippedWeapon === 'sword') {
-      scaledDmg *= 1.15;
-    }
+
+    const armorPenBonus =
+      abilities.includes('armor-pierce') || abilities.includes('void-rift') ? 0.35 : 0;
     const effectiveDef = Math.max(
       0,
-      (e.defense ?? 12) * (1 - Math.max(0, Math.min(0.95, ignoreDefPct)))
+      (e.defense ?? 12) *
+        (1 - Math.max(0, Math.min(0.95, ignoreDefPct + armorPenBonus)))
     );
     scaledDmg *= 100 / (100 + effectiveDef);
     if (e.freezeMs > 0) scaledDmg *= 1.3;
     let isCrit = false;
     const totalCritChance =
-      Math.max(0.18, (this.runGearBonus.critPct + this.runSkillBonus.critChancePct) / 100) +
+      Math.max(
+        0.18,
+        (this.runGearBonus.critPct +
+          this.runSkillBonus.critChancePct +
+          this.runCatalogBonus.critChancePct +
+          (abilities.includes('crit-surge') ? 15 : 0)) /
+          100
+      ) +
       this.runUpgradeBonus.critPct / 100;
     if (forceCrit || (!isProc && Math.random() < totalCritChance)) {
-      scaledDmg *= 1.8 + this.runSkillBonus.critDmgPct / 100;
+      scaledDmg *= 1.8 + (this.runSkillBonus.critDmgPct + this.runCatalogBonus.critDamagePct) / 100;
       isCrit = true;
     }
     const finalAmt = Math.max(1, Math.round(scaledDmg));
@@ -4387,56 +5316,45 @@ export class ShadowKnightEngine {
     }
 
     const cy = e.kind === 'bat' ? e.y : e.rig.y - SF_SCALE * 2.6 * e.rig.scale;
-    // Shadow Fighter blood droplets & elemental sparks
-    for (let i = 0; i < 14; i++) {
-      this.sfParticles.push({
-        t: 'blood',
-        x: e.x,
-        y: cy,
-        vx: dir * SF_SCALE * (3 + Math.random() * 13),
-        vy: -SF_SCALE * (2 + Math.random() * 10),
-        life: 0.5 + Math.random() * 0.5,
-        max: 1,
-        r: SF_SCALE * (0.07 + Math.random() * 0.13),
-      });
+    // Pooled blood droplets & elemental sparks
+    for (let i = 0; i < 7; i++) {
+      this.spawnSfParticle(
+        'blood',
+        e.x,
+        cy,
+        dir * SF_SCALE * (3 + Math.random() * 13),
+        -SF_SCALE * (2 + Math.random() * 10),
+        0.45 + Math.random() * 0.45,
+        0.9,
+        SF_SCALE * (0.07 + Math.random() * 0.12)
+      );
     }
-    for (let i = 0; i < 8; i++) {
-      this.sfParticles.push({
-        t: 'spark',
-        x: e.x,
-        y: cy,
-        vx: SF_SCALE * (-12 + Math.random() * 24),
-        vy: SF_SCALE * (-12 + Math.random() * 18),
-        life: 0.3,
-        max: 0.3,
-        r: SF_SCALE * (0.05 + Math.random() * 0.07),
-        c: isCrit ? '#ffd34d' : this.activeElement.c1,
-      });
+    const sparkCol = isCrit ? '#ffd34d' : this.activeElement.c1;
+    for (let i = 0; i < 5; i++) {
+      this.spawnSfParticle(
+        'spark',
+        e.x,
+        cy,
+        SF_SCALE * (-12 + Math.random() * 24),
+        SF_SCALE * (-12 + Math.random() * 18),
+        0.28,
+        0.28,
+        SF_SCALE * (0.05 + Math.random() * 0.07),
+        sparkCol
+      );
     }
-
-    const hitShake = isCrit ? 10 : heavy ? 8 : e.kind === 'boss' ? 4 : 5;
-    this.shakeIntensity = Math.max(this.shakeIntensity, hitShake);
 
     const dmgX = e.x + (Math.random() * 2 - 1) * SF_SCALE;
     const dmgY = cy - SF_SCALE;
     const dmgText = `${finalAmt}${isCrit ? '!' : ''}`;
-
-    const projPt = this.projectToScreen(dmgX, dmgY);
-    if (typeof window !== 'undefined' && window.onGameHit) {
-      window.onGameHit(finalAmt, this.hits, projPt?.x, projPt?.y, isCrit);
-    } else if (this.callbacks.onDamagePopup) {
-      this.emitDamagePopup(dmgX, dmgY, dmgText, isCrit);
-    } else {
-      this.damageNumbers.push({
-        x: dmgX,
-        y: dmgY,
-        text: dmgText,
-        color: isCrit ? '#ffd34d' : '#ffffff',
-        big: isCrit,
-        lifeMs: 700,
-        maxLifeMs: 700,
-      });
-    }
+    this.spawnDamageNumber(
+      dmgX,
+      dmgY,
+      dmgText,
+      isCrit ? '#ffd34d' : '#ffffff',
+      680,
+      isCrit
+    );
 
     if (isCrit) {
       this.sound.playCrit();
@@ -4447,40 +5365,79 @@ export class ShadowKnightEngine {
       e.dead = true;
       e.deadTimerMs = 900;
       e.rig.set('dead');
-      for (let i = 0; i < 30; i++) {
-        this.sfParticles.push({
-          t: 'spark',
-          x: e.x,
-          y: cy,
-          vx: SF_SCALE * (-8 + Math.random() * 16),
-          vy: -SF_SCALE * (2 + Math.random() * 12),
-          life: 0.6 + Math.random() * 0.6,
-          max: 1.2,
-          r: SF_SCALE * (0.06 + Math.random() * 0.1),
-          c: '#ff3b3b',
-        });
+      for (let i = 0; i < 16; i++) {
+        this.spawnSfParticle(
+          'spark',
+          e.x,
+          cy,
+          SF_SCALE * (-8 + Math.random() * 16),
+          -SF_SCALE * (2 + Math.random() * 12),
+          0.5 + Math.random() * 0.5,
+          1.0,
+          SF_SCALE * (0.06 + Math.random() * 0.09),
+          '#ff3b3b'
+        );
       }
     }
 
     if (!isProc && e.hp > 0) {
-      if (this.saveData.equippedWeapon === 'fire-blade') {
+      if (this.saveData.equippedWeapon === 'fire-blade' || abilities.includes('inferno-burn')) {
         e.burnMs = 3000;
-        e.burnDmg = Math.max(35, Math.round(finalAmt * 0.16));
+        e.burnDmg = Math.max(40, Math.round(finalAmt * 0.16));
       }
-      if (this.saveData.equippedWeapon === 'thunder-blade' && Math.random() < 0.1) {
-        const nearby = this.enemies
-          .filter(
-            (other) =>
-              other.id !== e.id &&
-              !other.dead &&
-              other.hp > 0 &&
-              Math.abs(other.x - e.x) < 340
-          )
-          .sort((a, b) => Math.abs(a.x - e.x) - Math.abs(b.x - e.x))
-          .slice(0, 3);
-        const chainTargets = nearby.length > 0 ? nearby : [e];
+      if (abilities.includes('glacial-freeze') && Math.random() < 0.28) {
+        e.freezeMs = Math.max(e.freezeMs, 1800);
+      }
+      if (
+        abilities.includes('blood-lifesteal') &&
+        this.player.hp > 0 &&
+        this.player.hp < this.player.maxHp
+      ) {
+        const lifeHeal = Math.max(2, Math.round(finalAmt * 0.04));
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + lifeHeal);
+      }
+      if (abilities.includes('meteor-strike') && heavy) {
+        this.sfFx.push({
+          t: 'ring',
+          x: e.x,
+          y: GROUND_Y,
+          f: dir,
+          r0: SF_SCALE * 0.5,
+          r1: SF_SCALE * 4.2,
+          age: 0,
+          life: 0.32,
+          c: SHADOW_ELEMENTS.inferno,
+        });
+      }
+      if (
+        (this.saveData.equippedWeapon === 'thunder-blade' ||
+          abilities.includes('chain-lightning')) &&
+        (isCrit || Math.random() < 0.14)
+      ) {
+        let t1: Enemy | null = null;
+        let t2: Enemy | null = null;
+        let t3: Enemy | null = null;
+        let d1 = 340;
+        let d2 = 340;
+        let d3 = 340;
+        for (let i = 0; i < this.enemies.length; i++) {
+          const other = this.enemies[i];
+          if (other.id === e.id || other.dead || other.hp <= 0) continue;
+          const adx = Math.abs(other.x - e.x);
+          if (adx < d1) {
+            d3 = d2; t3 = t2;
+            d2 = d1; t2 = t1;
+            d1 = adx; t1 = other;
+          } else if (adx < d2) {
+            d3 = d2; t3 = t2;
+            d2 = adx; t2 = other;
+          } else if (adx < d3) {
+            d3 = adx; t3 = other;
+          }
+        }
         const pts: Array<{ x: number; y: number }> = [{ x: e.x, y: cy }];
         const arcDmg = Math.max(40, Math.round(baseDmg * 0.65));
+        const chainTargets = t1 ? (t2 ? (t3 ? [t1, t2, t3] : [t1, t2]) : [t1]) : [e];
         for (const target of chainTargets) {
           const tcy = target.kind === 'bat' ? target.y : GROUND_Y - target.h * 0.5;
           pts.push({ x: target.x, y: tcy });
@@ -4516,10 +5473,11 @@ export class ShadowKnightEngine {
     }
 
     const totalDefPct = Math.min(
-      72,
+      78,
       (this.hero.baseDefense ?? 12) +
         this.runSkillBonus.dmgReductionPct +
-        this.runUpgradeBonus.defPct
+        this.runUpgradeBonus.defPct +
+        this.runCatalogBonus.totalDefensePct
     );
     let dmgMult = 1 - totalDefPct / 100;
     if (this.fighter.state === 'spin') {
@@ -4533,14 +5491,7 @@ export class ShadowKnightEngine {
         p.maxShieldHp = 0;
       }
       this.spawnBurst(p.x, p.y - 32, '#38bdf8', 12);
-      this.damageNumbers.push({
-        x: p.x,
-        y: p.y - 68,
-        text: `SHIELD -${absorbed}`,
-        color: '#38bdf8',
-        lifeMs: 650,
-        maxLifeMs: 650,
-      });
+      this.spawnDamageNumber(p.x, p.y - 68, `SHIELD -${absorbed}`, '#38bdf8', 650, false);
       this.sound.playParry();
     }
     const remainingDmg = Math.max(0, reducedDmg - absorbed);
@@ -4593,7 +5544,10 @@ export class ShadowKnightEngine {
   }
 
   private updateSpawning(dtMs: number) {
-    const aliveCount = this.enemies.filter((e) => !e.dead).length;
+    let aliveCount = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (!this.enemies[i].dead) aliveCount++;
+    }
     if (this.bossId === null && this.kills >= this.targetKills) {
       this.spawnBoss();
       return;
@@ -4982,14 +5936,14 @@ export class ShadowKnightEngine {
           const bcy = e.kind === 'bat' ? e.y : GROUND_Y - e.h * 0.5;
           e.hp -= e.burnDmg;
           this.spawnBurst(e.x, bcy, '#ff551a', 4);
-          this.damageNumbers.push({
-            x: e.x + (Math.random() * 12 - 6),
-            y: bcy - e.h * 0.45 - 6,
-            text: `${Math.round(e.burnDmg)}`,
-            color: '#ff6a1a',
-            lifeMs: 460,
-            maxLifeMs: 460,
-          });
+          this.spawnDamageNumber(
+            e.x + (Math.random() * 12 - 6),
+            bcy - e.h * 0.45 - 6,
+            `${Math.round(e.burnDmg)}`,
+            '#ff6a1a',
+            460,
+            false
+          );
           if (e.hp <= 0) {
             e.dead = true;
             e.deadTimerMs = 900;
@@ -5326,7 +6280,7 @@ export class ShadowKnightEngine {
         r.x = e.x;
         r.y = e.y;
         r.alpha = e.teleportMs > 0 ? 0.3 : 1;
-        updCloth(r, GROUND_Y, SF_SCALE);
+        updCloth(r, GROUND_Y, SF_SCALE, dt);
       } else {
         // fiend & hound articulated Shadow Fighter combat
         if (r.state === 'hurt') {
@@ -5447,7 +6401,14 @@ export class ShadowKnightEngine {
       }
     }
 
-    this.enemies = this.enemies.filter((e) => !(e.dead && (e.deadTimerMs ?? 0) <= 0));
+    let enemyW = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!(e.dead && (e.deadTimerMs ?? 0) <= 0)) {
+        this.enemies[enemyW++] = e;
+      }
+    }
+    this.enemies.length = enemyW;
     if (typeof window !== 'undefined' && window.Game) {
       window.Game.enemies = this.enemies;
     }
@@ -5484,8 +6445,9 @@ export class ShadowKnightEngine {
 
   private updateCoins(dt: number, dtMs: number) {
     const p = this.player;
-    const kept: CoinDrop[] = [];
-    for (const c of this.coins) {
+    let coinW = 0;
+    for (let i = 0; i < this.coins.length; i++) {
+      const c = this.coins[i];
       c.ageMs += dtMs;
       const dx = p.x - c.x;
       const dy = p.y - 30 - c.y;
@@ -5536,10 +6498,10 @@ export class ShadowKnightEngine {
           this.sound.playCoin();
         }
       } else {
-        kept.push(c);
+        this.coins[coinW++] = c;
       }
     }
-    this.coins = kept;
+    this.coins.length = coinW;
   }
 
   private spawnLootDrop(x: number, y: number, isBoss: boolean) {
@@ -5563,12 +6525,13 @@ export class ShadowKnightEngine {
 
   private updateProjectiles(dt: number, dtMs: number) {
     const p = this.player;
-    const alive: Projectile[] = [];
+    let projW = 0;
 
-    for (const proj of this.projectiles) {
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const proj = this.projectiles[i];
       if (proj.delayMs && proj.delayMs > 0) {
         proj.delayMs = Math.max(0, proj.delayMs - dtMs);
-        alive.push(proj);
+        this.projectiles[projW++] = proj;
         continue;
       }
 
@@ -5601,10 +6564,9 @@ export class ShadowKnightEngine {
 
       if (proj.lifeMs <= 0) continue;
       if (proj.meteor && proj.y >= GROUND_Y - 10) {
-        this.shakeIntensity = Math.max(this.shakeIntensity, 15);
-        this.hitstopMs = Math.max(this.hitstopMs, 65);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 12);
         this.sound.playSlam();
-        this.spawnBurst(proj.x, GROUND_Y - 12, '#ff6a1a', 22);
+        this.spawnBurst(proj.x, GROUND_Y - 12, '#ff6a1a', 18);
         this.fx.push({
           kind: 'ring',
           x: proj.x,
@@ -5637,10 +6599,9 @@ export class ShadowKnightEngine {
             Math.abs(proj.y - cy) < e.h * 0.5 + (proj.meteor ? 32 : 12)
           ) {
             if (proj.meteor) {
-              this.shakeIntensity = Math.max(this.shakeIntensity, 15);
-              this.hitstopMs = Math.max(this.hitstopMs, 65);
+              this.shakeIntensity = Math.max(this.shakeIntensity, 12);
               this.sound.playSlam();
-              this.spawnBurst(proj.x, cy, '#ff6a1a', 22);
+              this.spawnBurst(proj.x, cy, '#ff6a1a', 18);
               this.fx.push({
                 kind: 'ring',
                 x: proj.x,
@@ -5732,7 +6693,7 @@ export class ShadowKnightEngine {
           proj.lifeMs = 1600;
           this.spawnBurst(proj.x, proj.y, this.hero.color, 8);
           this.sound.playParry();
-          alive.push(proj);
+          this.projectiles[projW++] = proj;
           continue;
         }
 
@@ -5753,17 +6714,18 @@ export class ShadowKnightEngine {
         }
       }
 
-      alive.push(proj);
+      this.projectiles[projW++] = proj;
     }
 
-    this.projectiles = alive;
+    this.projectiles.length = projW;
   }
 
   private updateFx(dt: number, dtMs: number) {
     const p = this.player;
-    const alive: VisualEffect[] = [];
+    let fxW = 0;
 
-    for (const q of this.fx) {
+    for (let i = 0; i < this.fx.length; i++) {
+      const q = this.fx[i];
       q.lifeMs -= dtMs;
       if (q.kind === 'beam') {
         q.x = p.x;
@@ -5801,18 +6763,10 @@ export class ShadowKnightEngine {
         const maxR = q.maxRadius ?? 210;
         if (!q.done) {
           q.done = true;
-          this.hitstopMs = Math.max(this.hitstopMs, 75);
           if (q.healPct && q.healPct > 0) {
             p.hp = Math.min(p.maxHp, p.hp + p.maxHp * q.healPct);
             this.sound.playHealOrb();
-            this.damageNumbers.push({
-              x: p.x,
-              y: p.y - 96,
-              text: '+HP',
-              color: '#44ff88',
-              lifeMs: 650,
-              maxLifeMs: 650,
-            });
+            this.spawnDamageNumber(p.x, p.y - 96, '+HP', '#44ff88', 650, false);
           }
           for (const e of this.enemies) {
             if (e.hp <= 0) continue;
@@ -6090,12 +7044,165 @@ export class ShadowKnightEngine {
             }
           }
         }
+      } else if (
+        q.kind === 'shadow_army' ||
+        q.kind === 'dragon_breath' ||
+        q.kind === 'ice_storm' ||
+        q.kind === 'fire_tornado' ||
+        q.kind === 'holy_judgment' ||
+        q.kind === 'soul_reaper' ||
+        q.kind === 'storm_god' ||
+        q.kind === 'phoenix_rise'
+      ) {
+        if (q.kind === 'fire_tornado') {
+          q.x = Math.max(96, Math.min(WORLD_W - 96, q.x + q.face * 190 * dt));
+          for (const e of this.enemies) {
+            if (e.hp <= 0) continue;
+            const dx = q.x - e.x;
+            if (Math.abs(dx) < 320 && Math.abs(dx) > 36) {
+              e.x += Math.sign(dx) * (e.kind === 'boss' ? 65 : 220) * dt;
+            }
+          }
+        } else if (
+          q.kind === 'soul_reaper' ||
+          q.kind === 'phoenix_rise' ||
+          q.kind === 'dragon_breath'
+        ) {
+          q.x = p.x;
+          q.y = p.y - 34;
+        }
+
+        q.tickAccumMs += dtMs;
+        if (Math.random() < 0.65) {
+          this.spawnBurst(
+            q.x + (Math.random() * 2 - 1) * 240,
+            GROUND_Y - 24 - Math.random() * 110,
+            q.color ?? this.hero.color,
+            1
+          );
+        }
+        const tickInterval = 360;
+        if (q.tickAccumMs >= tickInterval) {
+          q.tickAccumMs -= tickInterval;
+          let totalDealt = 0;
+          const hitRange = q.kind === 'fire_tornado' ? 250 : q.radius;
+          for (const e of this.enemies) {
+            if (e.hp <= 0) continue;
+            const dx = e.x - q.x;
+            const inRange =
+              q.kind === 'dragon_breath'
+                ? dx * q.face > -50 && dx * q.face < 500
+                : Math.abs(dx) < hitRange + e.w * 0.4;
+            if (!inRange) continue;
+            const before = e.hp;
+            this.damageEnemy(
+              e,
+              q.dmg ?? 240,
+              q.color ?? this.hero.color,
+              false,
+              true,
+              q.ignoreDefPct ?? 0
+            );
+            totalDealt += Math.max(0, before - e.hp);
+            if (q.freeze) {
+              e.freezeMs = Math.max(e.freezeMs, e.kind === 'boss' ? 850 : 3000);
+            }
+            if (q.stunMs && q.stunMs > 0) {
+              e.stunMs = Math.max(
+                e.stunMs,
+                e.kind === 'boss' ? Math.round(q.stunMs * 0.45) : q.stunMs
+              );
+            }
+            if (q.slowMs && q.slowMs > 0) {
+              e.slowMs = Math.max(e.slowMs ?? 0, q.slowMs);
+            }
+            if (q.burnMs && q.burnMs > 0) {
+              e.burnMs = Math.max(e.burnMs, q.burnMs);
+              e.burnDmg = Math.max(e.burnDmg, q.burnDmg ?? Math.round((q.dmg ?? 200) * 0.25));
+            }
+          }
+          if (q.lifestealPct && totalDealt > 0) {
+            const steal = Math.max(20, Math.round(totalDealt * q.lifestealPct));
+            p.hp = Math.min(p.maxHp, p.hp + steal);
+            this.spawnDamageNumber(p.x, p.y - 98, `+${steal}`, '#c084fc', 640, false);
+          }
+        }
+      } else if (q.kind === 'hell_chains') {
+        q.x = p.x;
+        q.y = p.y - 34;
+        q.tickAccumMs += dtMs;
+        if (q.tickAccumMs >= 340 && q.lifeMs > 260) {
+          q.tickAccumMs -= 340;
+          const chainDmg = Math.max(70, Math.round((q.dmg ?? 600) * 0.16));
+          for (const e of this.enemies) {
+            if (e.hp <= 0 || Math.abs(e.x - q.x) > q.radius) continue;
+            this.damageEnemy(e, chainDmg, q.color ?? '#e11d48', false, true, 0.15);
+            e.stunMs = Math.max(e.stunMs, e.kind === 'boss' ? 500 : 1200);
+          }
+        }
+        if (q.lifeMs <= 0 && !q.done) {
+          q.done = true;
+          const detDmg = Math.max(180, Math.round((q.dmg ?? 600) * 0.54));
+          this.shakeIntensity = Math.max(this.shakeIntensity, 14);
+          for (const e of this.enemies) {
+            if (e.hp <= 0 || Math.abs(e.x - q.x) > q.radius + 40) continue;
+            this.damageEnemy(e, detDmg, q.color ?? '#e11d48', false, true, q.ignoreDefPct ?? 0.25);
+            this.spawnBurst(e.x, GROUND_Y - e.h * 0.5, '#e11d48', 12);
+          }
+        }
+      } else if (q.kind === 'void_eclipse') {
+        for (const e of this.enemies) {
+          if (e.hp <= 0) continue;
+          const dx = q.x - e.x;
+          if (Math.abs(dx) < q.radius) {
+            if (Math.abs(dx) > 32) {
+              e.x += Math.sign(dx) * (e.kind === 'boss' ? 95 : 380) * dt;
+            }
+            if (q.slowMs && q.slowMs > 0) {
+              e.slowMs = Math.max(e.slowMs ?? 0, 500);
+            }
+          }
+        }
+        q.tickAccumMs += dtMs;
+        if (q.tickAccumMs >= 380 && q.lifeMs > 280) {
+          q.tickAccumMs -= 380;
+          const gravDmg = Math.max(70, Math.round((q.dmg ?? 620) * 0.14));
+          for (const e of this.enemies) {
+            if (e.hp <= 0 || Math.abs(e.x - q.x) > q.radius) continue;
+            this.damageEnemy(e, gravDmg, q.color ?? '#c084fc', false, true, 0.35);
+          }
+        }
+        if (q.lifeMs <= 0 && !q.done) {
+          q.done = true;
+          const collapseDmg = Math.max(220, Math.round((q.dmg ?? 620) * 0.6));
+          this.spawnBurst(q.x, q.y, '#c084fc', 28);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 15);
+          for (const e of this.enemies) {
+            if (e.hp <= 0 || Math.abs(e.x - q.x) > 260) continue;
+            this.damageEnemy(
+              e,
+              collapseDmg,
+              q.color ?? '#c084fc',
+              false,
+              true,
+              q.ignoreDefPct ?? 0.6
+            );
+            if (q.stunMs && q.stunMs > 0) {
+              e.stunMs = Math.max(
+                e.stunMs,
+                e.kind === 'boss' ? Math.round(q.stunMs * 0.45) : q.stunMs
+              );
+            }
+          }
+        }
       }
 
-      if (q.lifeMs > 0) alive.push(q);
+      if (q.lifeMs > 0) {
+        this.fx[fxW++] = q;
+      }
     }
 
-    this.fx = alive;
+    this.fx.length = fxW;
   }
 
   private spawnBurst(x: number, y: number, color: string, count: number) {
@@ -6148,11 +7255,13 @@ export class ShadowKnightEngine {
   }
 
   private updateDamageNumbers(dt: number, dtMs: number) {
-    for (const d of this.damageNumbers) {
+    for (let i = 0; i < this.damageNumbers.length; i++) {
+      const d = this.damageNumbers[i];
+      if (!d.active) continue;
       d.y -= 48 * dt;
       d.lifeMs -= dtMs;
+      if (d.lifeMs <= 0) d.active = false;
     }
-    this.damageNumbers = this.damageNumbers.filter((d) => d.lifeMs > 0);
   }
 
   private collectRemainingDrops() {
@@ -6263,6 +7372,7 @@ export class ShadowKnightEngine {
     const sysUnlocked = effLv >= SKILL_SYSTEM_UNLOCK_LEVEL;
     const equippedUnique = getEquippedUniqueSkillForHero(this.hero.id, this.saveData);
     const eqLv = equippedUnique ? sys.unlockedSkills[equippedUnique.id]?.level ?? 1 : 1;
+    const legKit = getLegendaryHeroKit(this.hero.id);
 
     return {
       heroId: this.hero.id,
@@ -6273,7 +7383,7 @@ export class ShadowKnightEngine {
       maxHp: p.maxHp,
       rage: Math.round(p.rage),
       ultTimerMs: Math.round(p.ultTimerMs),
-      ultMaxMs: 1600,
+      ultMaxMs: legKit ? legKit.ultimate.durationMs : 1600,
       gold: this.gold,
       upgrades: { ...this.upgrades },
       stage: this.stage,
@@ -6323,40 +7433,54 @@ export class ShadowKnightEngine {
             iconKey: equippedUnique.iconKey,
           }
         : null,
+      legendaryKit: legKit
+        ? {
+            activeName: legKit.activeSkill.name,
+            activeDmgPct: Math.round(legKit.activeSkill.dmgPct * 100),
+            activeCooldownMs: legKit.activeSkill.cooldownMs,
+            ultimateName: legKit.ultimate.name,
+            ultimateSubLabel: legKit.ultimate.subLabel,
+            ultimateDmgPct: Math.round(legKit.ultimate.dmgPct * 100),
+            ultimateCooldownMs: legKit.ultimate.cooldownMs,
+          }
+        : null,
     };
-  }
-
-  private projectToScreen(worldX: number, worldY: number): { x: number; y: number } | null {
-    const scale = Math.min(this.cssWidth / LOGICAL_W, this.cssHeight / LOGICAL_H);
-    const offsetX = (this.cssWidth - LOGICAL_W * scale) * 0.5;
-    const offsetY = (this.cssHeight - LOGICAL_H * scale) * 0.5;
-    const x = offsetX + (worldX - this.camX) * scale;
-    const y = offsetY + worldY * scale;
-    if (x < -40 || x > this.cssWidth + 40) return null;
-    return { x, y };
-  }
-
-  private emitDamagePopup(
-    worldX: number,
-    worldY: number,
-    amount: string,
-    crit: boolean
-  ) {
-    if (!this.callbacks.onDamagePopup) return;
-    const pt = this.projectToScreen(worldX, worldY);
-    if (!pt) return;
-    this.callbacks.onDamagePopup({
-      id: this.nextDamagePopupId++,
-      x: pt.x,
-      y: pt.y,
-      amount,
-      crit,
-    });
   }
 
   private emitHud(force: boolean) {
     if (!force && this.status !== 'PLAYING') return;
-    this.callbacks.onHudUpdate(this.buildHudSnapshot());
+    const snap = this.buildHudSnapshot();
+    const sig = [
+      snap.heroId,
+      snap.hp,
+      snap.maxHp,
+      snap.shieldHp,
+      snap.rage,
+      Math.ceil(snap.ultTimerMs / 250),
+      snap.gold,
+      snap.stage,
+      snap.kills,
+      snap.hits,
+      Math.floor(snap.elapsedMs / 1000),
+      Math.ceil(snap.dashCdMs / 200),
+      Math.ceil(snap.skillCdsMs[0] / 200),
+      Math.ceil(snap.skillCdsMs[1] / 200),
+      Math.ceil(snap.skillCdsMs[2] / 200),
+      Math.ceil(snap.uniqueSkillCdMs / 200),
+      snap.bossActive ? 1 : 0,
+      snap.bossHp,
+      snap.bossEnraged ? 1 : 0,
+      snap.stageBannerTimerMs > 0 ? 1 : 0,
+      snap.toastText ?? '',
+      snap.playerLevel,
+      snap.speedBoostMs > 0 ? 1 : 0,
+      snap.uniqueSkill?.id ?? '',
+      snap.uniqueSkill?.level ?? 0,
+      snap.legendaryKit?.ultimateName ?? '',
+    ].join('|');
+    if (!force && sig === this.lastHudSignature) return;
+    this.lastHudSignature = sig;
+    this.callbacks.onHudUpdate(snap);
   }
 
   // -------------------- RENDERING --------------------
@@ -6373,12 +7497,17 @@ export class ShadowKnightEngine {
     const offsetX = (this.cssWidth - LOGICAL_W * scale) * 0.5;
     const offsetY = (this.cssHeight - LOGICAL_H * scale) * 0.5;
 
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, this.cssHeight);
-    bgGrad.addColorStop(0, mapDef.skyTop);
-    bgGrad.addColorStop(0.75, mapDef.skyBottom);
-    bgGrad.addColorStop(0.76, mapDef.groundColor);
-    bgGrad.addColorStop(1, '#020204');
-    ctx.fillStyle = bgGrad;
+    const bgKey = `${mapDef.id}:${this.cssWidth}x${this.cssHeight}`;
+    if (this.cachedBgKey !== bgKey || !this.cachedBgGrad) {
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, this.cssHeight);
+      bgGrad.addColorStop(0, mapDef.skyTop);
+      bgGrad.addColorStop(0.75, mapDef.skyBottom);
+      bgGrad.addColorStop(0.76, mapDef.groundColor);
+      bgGrad.addColorStop(1, '#020204');
+      this.cachedBgGrad = bgGrad;
+      this.cachedBgKey = bgKey;
+    }
+    ctx.fillStyle = this.cachedBgGrad;
     ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
 
     ctx.translate(offsetX, offsetY);
@@ -6405,23 +7534,13 @@ export class ShadowKnightEngine {
       this.drawWorld(ctx, mapDef);
       ctx.restore();
 
-      if (mapDef.id === 'dark-forest') {
+      if (mapDef.id === 'dark-forest' && this.cachedDarkForestFog) {
         const pxScreen = this.player.x - this.camX + sx;
         const pyScreen = this.player.y - 34 + sy;
-        const fogGrad = ctx.createRadialGradient(
-          pxScreen,
-          pyScreen,
-          175,
-          pxScreen,
-          pyScreen,
-          395
-        );
-        fogGrad.addColorStop(0, 'rgba(3, 10, 6, 0)');
-        fogGrad.addColorStop(0.55, 'rgba(3, 12, 7, 0.58)');
-        fogGrad.addColorStop(1, 'rgba(2, 8, 5, 0.93)');
         ctx.save();
-        ctx.fillStyle = fogGrad;
-        ctx.fillRect(-140, -140, LOGICAL_W + 280, LOGICAL_H + 280);
+        ctx.translate(pxScreen, pyScreen);
+        ctx.fillStyle = this.cachedDarkForestFog;
+        ctx.fillRect(-pxScreen - 140, -pyScreen - 140, LOGICAL_W + 280, LOGICAL_H + 280);
         ctx.restore();
       }
 
@@ -6446,19 +7565,10 @@ export class ShadowKnightEngine {
         ctx.restore();
       }
 
-      if (this.redFlash > 0.01) {
+      if (this.redFlash > 0.01 && this.cachedRedFlashGrad) {
         ctx.save();
-        const rf = ctx.createRadialGradient(
-          LOGICAL_W * 0.5,
-          LOGICAL_H * 0.5,
-          LOGICAL_W * 0.25,
-          LOGICAL_W * 0.5,
-          LOGICAL_H * 0.5,
-          LOGICAL_W * 0.72
-        );
-        rf.addColorStop(0, 'transparent');
-        rf.addColorStop(1, `rgba(255,0,20,${this.redFlash})`);
-        ctx.fillStyle = rf;
+        ctx.globalAlpha = Math.min(1, this.redFlash);
+        ctx.fillStyle = this.cachedRedFlashGrad;
         ctx.fillRect(-140, -140, LOGICAL_W + 280, LOGICAL_H + 280);
         ctx.restore();
       }
@@ -6484,10 +7594,28 @@ export class ShadowKnightEngine {
   }
 
   private drawSkyBackdrop(ctx: CanvasRenderingContext2D, mapDef: BattleMapDef) {
-    const sky = ctx.createLinearGradient(0, -120, 0, GROUND_Y);
-    sky.addColorStop(0, mapDef.skyTop);
-    sky.addColorStop(1, mapDef.skyBottom);
-    ctx.fillStyle = sky;
+    if (this.cachedSkyKey !== mapDef.id || !this.cachedSkyGrad || !this.cachedFogGrad) {
+      const sky = ctx.createLinearGradient(0, -120, 0, GROUND_Y);
+      sky.addColorStop(0, mapDef.skyTop);
+      sky.addColorStop(1, mapDef.skyBottom);
+      this.cachedSkyGrad = sky;
+
+      const fog = ctx.createLinearGradient(0, GROUND_Y - 95, 0, GROUND_Y);
+      fog.addColorStop(0, 'rgba(255, 255, 255, 0)');
+      fog.addColorStop(
+        1,
+        mapDef.id === 'lava-world'
+          ? 'rgba(255, 85, 25, 0.22)'
+          : mapDef.id === 'ice-kingdom'
+          ? 'rgba(180, 235, 255, 0.25)'
+          : mapDef.id === 'dark-forest'
+          ? 'rgba(40, 140, 85, 0.24)'
+          : 'rgba(170, 110, 230, 0.2)'
+      );
+      this.cachedFogGrad = fog;
+      this.cachedSkyKey = mapDef.id;
+    }
+    ctx.fillStyle = this.cachedSkyGrad;
     ctx.fillRect(-200, -140, LOGICAL_W + 400, GROUND_Y + 140);
 
     // Subtle parallax celestial orb
@@ -6593,21 +7721,11 @@ export class ShadowKnightEngine {
       }
     }
 
-    // Horizon mist band
-    const fog = ctx.createLinearGradient(0, GROUND_Y - 95, 0, GROUND_Y);
-    fog.addColorStop(0, 'rgba(255, 255, 255, 0)');
-    fog.addColorStop(
-      1,
-      mapDef.id === 'lava-world'
-        ? 'rgba(255, 85, 25, 0.22)'
-        : mapDef.id === 'ice-kingdom'
-        ? 'rgba(180, 235, 255, 0.25)'
-        : mapDef.id === 'dark-forest'
-        ? 'rgba(40, 140, 85, 0.24)'
-        : 'rgba(170, 110, 230, 0.2)'
-    );
-    ctx.fillStyle = fog;
-    ctx.fillRect(-200, GROUND_Y - 95, LOGICAL_W + 400, 95);
+    // Horizon mist band (cached per map)
+    if (this.cachedFogGrad) {
+      ctx.fillStyle = this.cachedFogGrad;
+      ctx.fillRect(-200, GROUND_Y - 95, LOGICAL_W + 400, 95);
+    }
 
     // Map atmospheric particles
     const fr = this.ambientTimeSec * 60;
@@ -6682,12 +7800,10 @@ export class ShadowKnightEngine {
       for (const cx of LAVA_PIT_CENTERS) {
         const left = cx - LAVA_PIT_HALF_W;
         const width = LAVA_PIT_HALF_W * 2;
-        ctx.save();
-        const glow = ctx.createLinearGradient(0, GROUND_Y - 24, 0, GROUND_Y + 16);
-        glow.addColorStop(0, 'rgba(255, 85, 20, 0)');
-        glow.addColorStop(1, 'rgba(255, 95, 20, 0.55)');
-        ctx.fillStyle = glow;
-        ctx.fillRect(left - 8, GROUND_Y - 24, width + 16, 26);
+        if (this.cachedLavaGlowGrad) {
+          ctx.fillStyle = this.cachedLavaGlowGrad;
+          ctx.fillRect(left - 8, GROUND_Y - 24, width + 16, 26);
+        }
 
         ctx.fillStyle = '#ff4500';
         ctx.fillRect(left, GROUND_Y - 2, width, 16);
@@ -6697,7 +7813,6 @@ export class ShadowKnightEngine {
         ctx.strokeStyle = '#ff7722';
         ctx.lineWidth = 2;
         ctx.strokeRect(left, GROUND_Y - 2, width, 16);
-        ctx.restore();
       }
     }
   }
@@ -6730,8 +7845,6 @@ export class ShadowKnightEngine {
           ctx.save();
           ctx.fillStyle = '#090412';
           ctx.strokeStyle = '#ffd24d';
-          ctx.shadowColor = '#a855f7';
-          ctx.shadowBlur = 12;
           ctx.lineWidth = 2.5;
           ctx.beginPath();
           ctx.moveTo(rock.x, rock.y - rock.radius);
@@ -6747,29 +7860,29 @@ export class ShadowKnightEngine {
       }
     }
 
-    // Elemental ground glow around the Shadow Fighter
-    ctx.save();
+    // Lightweight elemental ground glow around the Shadow Fighter
     const E = this.activeElement;
-    const gg = ctx.createRadialGradient(
-      this.fighter.x,
-      GROUND_Y,
-      4,
-      this.fighter.x,
-      GROUND_Y,
-      LOGICAL_W * 0.42
-    );
-    gg.addColorStop(0, hexA(E.c1, 0.24));
-    gg.addColorStop(1, 'transparent');
-    ctx.fillStyle = gg;
-    ctx.fillRect(this.camX - 180, GROUND_Y - 120, LOGICAL_W + 360, 140);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = E.c1;
+    ctx.globalAlpha = 0.08;
+    ctx.beginPath();
+    ctx.ellipse(this.fighter.x, GROUND_Y, LOGICAL_W * 0.28, 36, 0, 0, TAU);
+    ctx.fill();
+    ctx.globalAlpha = 0.14;
+    ctx.beginPath();
+    ctx.ellipse(this.fighter.x, GROUND_Y, LOGICAL_W * 0.13, 18, 0, 0, TAU);
+    ctx.fill();
     ctx.restore();
 
     // Persistent blood decals on bridge floor
-    for (const d of this.sfDecals) {
+    if (this.sfDecals.length > 0) {
       ctx.fillStyle = 'rgba(130,8,15,.65)';
-      ctx.beginPath();
-      ctx.ellipse(d.x, GROUND_Y + 2, d.w, 3, 0, 0, TAU);
-      ctx.fill();
+      for (const d of this.sfDecals) {
+        ctx.beginPath();
+        ctx.ellipse(d.x, GROUND_Y + 2, d.w, 3, 0, 0, TAU);
+        ctx.fill();
+      }
     }
 
     // Shadow Fighter skill 2 continuous beam
@@ -6803,7 +7916,10 @@ export class ShadowKnightEngine {
       this.drawEnemy(ctx, e);
     }
 
-    const weaponGlowColor = getLegendaryWeapon(this.saveData.equippedWeapon)?.glowColor ?? null;
+    const weaponGlowColor =
+      this.runCatalogBonus.glowColor ??
+      getLegendaryWeapon(this.saveData.equippedWeapon)?.glowColor ??
+      null;
     const p = this.player;
     const isTransformed = p.ultTimerMs > 0;
 
@@ -6819,20 +7935,14 @@ export class ShadowKnightEngine {
       const pulse = 0.92 + Math.sin(this.ambientTimeSec * 16) * 0.08;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      const auraGrad = ctx.createRadialGradient(
-        p.x,
-        p.y - 44,
-        8,
-        p.x,
-        p.y - 44,
-        78 * pulse
-      );
-      auraGrad.addColorStop(0, hexA(E.c1, 0.65));
-      auraGrad.addColorStop(0.55, hexA(E.c1, 0.25));
-      auraGrad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = auraGrad;
+      ctx.fillStyle = E.c1;
+      ctx.globalAlpha = 0.22;
       ctx.beginPath();
-      ctx.arc(p.x, p.y - 44, 78 * pulse, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y - 44, 76 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.46;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - 44, 42 * pulse, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -6899,10 +8009,12 @@ export class ShadowKnightEngine {
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
         ctx.lineCap = 'round';
-        ctx.shadowColor = E.c1;
-        ctx.shadowBlur = 16;
         ctx.strokeStyle = E.c1;
-        ctx.lineWidth = 7;
+        ctx.globalAlpha = 0.35;
+        ctx.lineWidth = 12;
+        drawSeg(ctx, [tx, ty], [pr.x, pr.y]);
+        ctx.globalAlpha = 0.95;
+        ctx.lineWidth = 6;
         drawSeg(ctx, [tx, ty], [pr.x, pr.y]);
         ctx.strokeStyle = '#fff';
         ctx.lineWidth = 2.5;
@@ -6964,18 +8076,30 @@ export class ShadowKnightEngine {
       }
     }
 
-    // Shadow Fighter crimson blood & elemental sparks
-    for (const pt of this.sfParticles) {
+    // Batched Shadow Fighter crimson blood & elemental sparks (zero per-particle save/restore)
+    ctx.save();
+    ctx.fillStyle = '#b30c18';
+    for (let i = 0; i < this.sfParticles.length; i++) {
+      const pt = this.sfParticles[i];
+      if (!pt.active || pt.t !== 'blood') continue;
       const a = pt.life / pt.max;
-      ctx.save();
       ctx.globalAlpha = a;
-      if (pt.t === 'spark') ctx.globalCompositeOperation = 'lighter';
-      ctx.fillStyle = pt.t === 'blood' ? '#b30c18' : pt.c || E.c1;
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, pt.r * (0.4 + 0.6 * a), 0, TAU);
       ctx.fill();
-      ctx.restore();
     }
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < this.sfParticles.length; i++) {
+      const pt = this.sfParticles[i];
+      if (!pt.active || pt.t !== 'spark') continue;
+      const a = pt.life / pt.max;
+      ctx.globalAlpha = a;
+      ctx.fillStyle = pt.c || E.c1;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.r * (0.4 + 0.6 * a), 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
 
     for (const q of this.fx) {
       if (q.kind === 'ult') continue;
@@ -7178,6 +8302,189 @@ export class ShadowKnightEngine {
         ctx.lineTo(q.x - q.face * 10, q.y + bob * 0.3 + 14);
         ctx.closePath();
         ctx.fill();
+      } else if (q.kind === 'shadow_army') {
+        const prog = 1 - q.lifeMs / q.maxLifeMs;
+        const alpha = Math.min(1, q.lifeMs / 300);
+        ctx.globalAlpha = alpha * 0.85;
+        for (let k = -2; k <= 2; k++) {
+          const dir = k % 2 === 0 ? 1 : -1;
+          const sx = q.x + k * 95 + Math.sin(prog * 12 + k) * 90;
+          const sy = GROUND_Y - 12;
+          ctx.fillStyle = '#09040c';
+          ctx.strokeStyle = q.color ?? '#ef233c';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - 64);
+          ctx.lineTo(sx + dir * 22, sy - 34);
+          ctx.lineTo(sx + dir * 12, sy);
+          ctx.lineTo(sx - dir * 16, sy);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.strokeStyle = q.secondaryColor ?? '#fda4af';
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.arc(sx + dir * 18, sy - 36, 46, dir > 0 ? -0.9 : Math.PI - 0.9, dir > 0 ? 0.9 : Math.PI + 0.9);
+          ctx.stroke();
+        }
+      } else if (q.kind === 'dragon_breath') {
+        const alpha = Math.min(1, q.lifeMs / 280);
+        const beamX = q.face > 0 ? q.x + 18 : q.x - 498;
+        const beamH = 68 + Math.sin(this.ambientTimeSec * 22) * 14;
+        ctx.globalAlpha = alpha * 0.72;
+        ctx.fillStyle = q.color ?? '#f97316';
+        ctx.fillRect(beamX, q.y - beamH * 0.5, 480, beamH);
+        ctx.globalAlpha = alpha * 0.95;
+        ctx.fillStyle = q.secondaryColor ?? '#fef08a';
+        ctx.fillRect(beamX, q.y - beamH * 0.22, 480, beamH * 0.44);
+        // Spectral dragon silhouette behind hero
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(q.x - q.face * 34, q.y - 68);
+        ctx.lineTo(q.x + q.face * 24, q.y - 46);
+        ctx.lineTo(q.x - q.face * 8, q.y - 24);
+        ctx.stroke();
+      } else if (q.kind === 'ice_storm') {
+        const prog = 1 - q.lifeMs / q.maxLifeMs;
+        const alpha = Math.min(1, q.lifeMs / 320);
+        ctx.globalAlpha = alpha * 0.24;
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(q.x - 390, GROUND_Y - 310, 780, 310);
+        ctx.globalAlpha = alpha * 0.92;
+        ctx.strokeStyle = '#e0f2fe';
+        ctx.lineWidth = 4;
+        for (let k = -4; k <= 4; k++) {
+          const ix = q.x + k * 84 + ((prog * 140) % 45);
+          const iy = GROUND_Y - ((1 - ((prog * 2.4 + Math.abs(k) * 0.17) % 1)) * 280);
+          ctx.beginPath();
+          ctx.moveTo(ix + 14, iy - 42);
+          ctx.lineTo(ix - 8, iy);
+          ctx.stroke();
+        }
+      } else if (q.kind === 'fire_tornado') {
+        const alpha = Math.min(1, q.lifeMs / 320);
+        const spin = this.ambientTimeSec * 14;
+        ctx.globalAlpha = alpha * 0.85;
+        for (let layer = 0; layer < 7; layer++) {
+          const w = 34 + layer * 22;
+          const yy = GROUND_Y - layer * 38;
+          ctx.strokeStyle = layer % 2 === 0 ? q.color ?? '#ff551a' : q.secondaryColor ?? '#fef08a';
+          ctx.lineWidth = 8;
+          ctx.beginPath();
+          ctx.ellipse(
+            q.x + Math.sin(spin + layer) * 14,
+            yy,
+            w,
+            14,
+            0,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+        }
+      } else if (q.kind === 'hell_chains') {
+        const alpha = Math.min(1, q.lifeMs / 250);
+        ctx.globalAlpha = alpha * 0.92;
+        ctx.strokeStyle = q.color ?? '#e11d48';
+        ctx.lineWidth = 6;
+        for (const e of this.enemies) {
+          if (e.hp <= 0 || Math.abs(e.x - q.x) > q.radius) continue;
+          const cy = e.kind === 'bat' ? e.y : GROUND_Y - e.h * 0.5;
+          ctx.beginPath();
+          ctx.moveTo(q.x, q.y);
+          ctx.lineTo((q.x + e.x) * 0.5, Math.min(q.y, cy) - 24);
+          ctx.lineTo(e.x, cy);
+          ctx.stroke();
+          ctx.strokeStyle = '#ffe4e6';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.strokeStyle = q.color ?? '#e11d48';
+          ctx.lineWidth = 6;
+        }
+      } else if (q.kind === 'holy_judgment') {
+        const alpha = Math.min(1, q.lifeMs / 300);
+        ctx.globalAlpha = alpha * 0.72;
+        for (let k = -2; k <= 2; k++) {
+          const px = q.x + k * 140;
+          ctx.fillStyle = q.color ?? '#fbbf24';
+          ctx.fillRect(px - 22, 0, 44, GROUND_Y);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(px - 8, 0, 16, GROUND_Y);
+        }
+      } else if (q.kind === 'soul_reaper') {
+        const alpha = Math.min(1, q.lifeMs / 320);
+        const pulse = 0.86 + Math.sin(this.ambientTimeSec * 12) * 0.14;
+        ctx.globalAlpha = alpha * 0.28;
+        ctx.fillStyle = '#9333ea';
+        ctx.beginPath();
+        ctx.arc(q.x, q.y, 260 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = alpha * 0.95;
+        ctx.strokeStyle = '#e9d5ff';
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.arc(q.x, q.y, 260 * pulse, this.ambientTimeSec * 6, this.ambientTimeSec * 6 + Math.PI * 1.4);
+        ctx.stroke();
+      } else if (q.kind === 'storm_god') {
+        const alpha = Math.min(1, q.lifeMs / 280);
+        ctx.globalAlpha = alpha * 0.92;
+        const step = Math.floor(this.ambientTimeSec * 10);
+        for (let k = -2; k <= 2; k++) {
+          const bx = q.x + k * 145 + ((step * 37 + k * 19) % 40) - 20;
+          ctx.strokeStyle = '#60a5fa';
+          ctx.lineWidth = 9;
+          ctx.beginPath();
+          ctx.moveTo(bx - 16, 0);
+          ctx.lineTo(bx + 18, 125);
+          ctx.lineTo(bx - 14, 240);
+          ctx.lineTo(bx, GROUND_Y);
+          ctx.stroke();
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+        }
+      } else if (q.kind === 'phoenix_rise') {
+        const alpha = Math.min(1, q.lifeMs / 300);
+        const flap = Math.sin(this.ambientTimeSec * 14) * 26;
+        ctx.globalAlpha = alpha * 0.92;
+        ctx.fillStyle = q.color ?? '#ff5c1c';
+        ctx.strokeStyle = q.secondaryColor ?? '#fef08a';
+        ctx.lineWidth = 4;
+        // Left & Right Flame Wings
+        ctx.beginPath();
+        ctx.moveTo(q.x - 16, q.y);
+        ctx.lineTo(q.x - 185, q.y - 125 - flap);
+        ctx.lineTo(q.x - 135, q.y - 24);
+        ctx.lineTo(q.x - 195, q.y + 18 - flap * 0.4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(q.x + 16, q.y);
+        ctx.lineTo(q.x + 185, q.y - 125 - flap);
+        ctx.lineTo(q.x + 135, q.y - 24);
+        ctx.lineTo(q.x + 195, q.y + 18 - flap * 0.4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (q.kind === 'void_eclipse') {
+        const alpha = Math.min(1, q.lifeMs / 280);
+        const prog = 1 - q.lifeMs / q.maxLifeMs;
+        const r = prog > 0.85 ? 240 * ((prog - 0.85) / 0.15) : 54;
+        ctx.globalAlpha = alpha * 0.88;
+        ctx.fillStyle = '#090214';
+        ctx.beginPath();
+        ctx.arc(q.x, q.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = q.color ?? '#c084fc';
+        ctx.lineWidth = 8;
+        ctx.stroke();
+        ctx.strokeStyle = q.secondaryColor ?? '#f5d0fe';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(q.x, q.y, 130 * (1 - (prog % 0.33) * 3), 0, Math.PI * 2);
+        ctx.stroke();
       }
       ctx.restore();
     }
@@ -7254,8 +8561,15 @@ export class ShadowKnightEngine {
         }
         ctx.save();
         ctx.fillStyle = col;
-        ctx.shadowColor = col;
-        ctx.shadowBlur = 14;
+        ctx.globalAlpha = 0.28;
+        ctx.beginPath();
+        ctx.moveTo(coin.x, coin.y - 16 + bob);
+        ctx.lineTo(coin.x + 13, coin.y + bob);
+        ctx.lineTo(coin.x, coin.y + 16 + bob);
+        ctx.lineTo(coin.x - 13, coin.y + bob);
+        ctx.closePath();
+        ctx.fill();
+        ctx.globalAlpha = 1;
         ctx.beginPath();
         ctx.moveTo(coin.x, coin.y - 12 + bob);
         ctx.lineTo(coin.x + 9, coin.y + bob);
@@ -7290,10 +8604,17 @@ export class ShadowKnightEngine {
 
     ctx.save();
     ctx.textAlign = 'center';
-    for (const d of this.damageNumbers) {
-      ctx.font = d.big
-        ? '800 20px "JetBrains Mono", monospace'
-        : '700 14px "JetBrains Mono", monospace';
+    let lastBig: boolean | null = null;
+    for (let i = 0; i < this.damageNumbers.length; i++) {
+      const d = this.damageNumbers[i];
+      if (!d.active) continue;
+      const isBig = Boolean(d.big);
+      if (isBig !== lastBig) {
+        lastBig = isBig;
+        ctx.font = isBig
+          ? '800 20px "JetBrains Mono", monospace'
+          : '700 14px "JetBrains Mono", monospace';
+      }
       ctx.globalAlpha = Math.min(1, d.lifeMs / 240);
       ctx.fillStyle = '#050508';
       ctx.fillText(d.text, d.x + 1, d.y + 1);
@@ -7403,8 +8724,6 @@ export class ShadowKnightEngine {
       const laneW = Math.abs(endX - startX);
       ctx.fillRect(laneLeft, GROUND_Y - e.h * 0.72, laneW, e.h * 0.72);
       ctx.strokeStyle = '#ff2222';
-      ctx.shadowColor = '#ff2222';
-      ctx.shadowBlur = 12;
       ctx.lineWidth = 3 + progress * 4;
       ctx.setLineDash([14, 10]);
       ctx.beginPath();

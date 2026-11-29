@@ -56,6 +56,9 @@ interface OverlaysProps {
   onSellItem: (index: number) => void;
   onCloseGear: () => void;
   onBuyOrEquipWeapon: (id: LegendaryWeaponId) => void;
+  onPurchaseEquipment: (itemId: string) => void;
+  onEquipEquipment: (itemId: string) => void;
+  onUpgradeEquipment: (itemId: string) => void;
   onCloseWeapons: () => void;
   onUnlockSkillNode: (heroId: string, nodeId: SkillNodeId) => void;
   onResetSkillTree: (heroId: string) => void;
@@ -125,6 +128,9 @@ export const Overlays: React.FC<OverlaysProps> = ({
   onSellItem,
   onCloseGear,
   onBuyOrEquipWeapon,
+  onPurchaseEquipment,
+  onEquipEquipment,
+  onUpgradeEquipment,
   onCloseWeapons,
   onUnlockSkillNode,
   onResetSkillTree,
@@ -182,6 +188,9 @@ export const Overlays: React.FC<OverlaysProps> = ({
         onUnequipSlot={onUnequipSlot}
         onSellItem={onSellItem}
         onBuyOrEquipWeapon={onBuyOrEquipWeapon}
+        onPurchaseEquipment={onPurchaseEquipment}
+        onEquipEquipment={onEquipEquipment}
+        onUpgradeEquipment={onUpgradeEquipment}
         onClose={status === 'WEAPONS' ? onCloseWeapons : onCloseGear}
       />
     );

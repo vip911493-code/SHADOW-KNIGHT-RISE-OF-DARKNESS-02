@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Lock, Shield, Swords } from 'lucide-react';
+import { Crown, Lock, Shield, Swords } from 'lucide-react';
 import { RosterEffectiveStats, RosterHeroDef } from '../game/characterRoster';
-import { getRosterImageAsset } from '../game/rosterAssets';
+import { getRosterImageAsset, hasRasterPortrait } from '../game/rosterAssets';
+import { HeroArtwork2D } from './HeroArtwork2D';
 
 interface CharacterCard2DProps {
   hero: RosterHeroDef;
@@ -26,6 +27,7 @@ export const CharacterCard2D: React.FC<CharacterCard2DProps> = ({
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const highlighted = selected || focused;
+  const useRaster = hasRasterPortrait(hero.id) && !imgFailed;
 
   return (
     <button
@@ -47,7 +49,7 @@ export const CharacterCard2D: React.FC<CharacterCard2DProps> = ({
         background: `radial-gradient(circle at 50% 40%, ${hero.color}55 0%, ${hero.bgTop}ee 64%, #08040b 100%)`,
       }}
     >
-      {!imgFailed ? (
+      {useRaster ? (
         <img
           src={getRosterImageAsset(hero.id)}
           alt={`${hero.name} full-body artwork`}
@@ -55,6 +57,13 @@ export const CharacterCard2D: React.FC<CharacterCard2DProps> = ({
           loading="lazy"
           draggable={false}
           onError={() => setImgFailed(true)}
+          className="sk-select-card-img select-none"
+        />
+      ) : !hasRasterPortrait(hero.id) ? (
+        <HeroArtwork2D
+          hero={hero}
+          variant="full"
+          locked={!unlocked}
           className="sk-select-card-img select-none"
         />
       ) : (
@@ -68,6 +77,24 @@ export const CharacterCard2D: React.FC<CharacterCard2DProps> = ({
           EQUIPPED
         </div>
       )}
+
+      {hero.isUltraRare ? (
+        <div
+          aria-label="Ultra Rare"
+          className="pointer-events-none absolute top-1.5 right-1.5 z-10 inline-flex items-center gap-1 rounded border border-amber-300/80 bg-black/85 px-1.5 py-0.5 text-[10px] font-extrabold tracking-wider text-amber-300"
+        >
+          <Crown className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>ULTRA</span>
+        </div>
+      ) : hero.isExclusiveLegendary ? (
+        <div
+          aria-label="Exclusive Legendary"
+          className="pointer-events-none absolute top-1.5 right-1.5 z-10 inline-flex items-center gap-1 rounded border border-amber-400/85 bg-black/85 px-1.5 py-0.5 text-[10px] font-extrabold tracking-wider text-amber-300 shadow-[0_0_8px_rgba(251,191,36,0.45)]"
+        >
+          <Crown className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
+          <span>LEGENDARY</span>
+        </div>
+      ) : null}
 
       {!unlocked && (
         <div className="sk-select-lock" aria-label="Locked">

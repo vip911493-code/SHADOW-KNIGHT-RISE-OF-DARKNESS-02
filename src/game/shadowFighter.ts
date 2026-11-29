@@ -1,6 +1,24 @@
-import { findRosterHeroById } from './characterRoster';
-import { HeroEquippedCustom, getCustomOptionDef } from './customization';
+import { RosterHeroDef, findRosterHeroById } from './characterRoster';
+import { CustomOptionDef, HeroEquippedCustom, getCustomOptionDef } from './customization';
 import { WeaponKind } from './types';
+
+const _rosterHeroCache = new Map<string, RosterHeroDef | undefined>();
+function getCachedRosterHero(heroId: string | undefined): RosterHeroDef | undefined {
+  if (!heroId) return undefined;
+  if (_rosterHeroCache.has(heroId)) return _rosterHeroCache.get(heroId);
+  const found = findRosterHeroById(heroId);
+  _rosterHeroCache.set(heroId, found);
+  return found;
+}
+
+const _customOptionCache = new Map<string, CustomOptionDef | undefined>();
+function getCachedCustomOption(id: string | null | undefined): CustomOptionDef | undefined {
+  if (!id) return undefined;
+  if (_customOptionCache.has(id)) return _customOptionCache.get(id);
+  const found = getCustomOptionDef(id) ?? undefined;
+  _customOptionCache.set(id, found);
+  return found;
+}
 
 export type ElementKey = 'void' | 'inferno' | 'frost' | 'blood' | 'jade' | 'solar';
 
@@ -97,6 +115,30 @@ const HERO_ELEMENT_MAP: Record<string, ElementKey> = {
   'moon-warrior': 'void',
   'ancient-titan': 'solar',
   'dark-emperor': 'blood',
+  'iron-vanguard': 'solar',
+  'ashen-berserker': 'inferno',
+  'frost-warden': 'frost',
+  'crimson-lancer': 'blood',
+  'jade-blademaster': 'jade',
+  'plague-stalker': 'jade',
+  'gale-ronin': 'frost',
+  'obsidian-executioner': 'void',
+  'solaris-paladin': 'solar',
+  'dusk-valkyrie': 'void',
+  'abyssal-sovereign': 'void',
+  'celestial-valkyrie': 'solar',
+  'eclipse-archon': 'void',
+  'chronos-reaper': 'frost',
+  'inferno-overlord': 'inferno',
+  'astral-seraph': 'solar',
+  'apocalypse-titan': 'inferno',
+  'astral-dragonlord': 'jade',
+  'void-archmage': 'void',
+  'oblivion-emperor': 'blood',
+  'shadow-king': 'blood',
+  'death-knight': 'void',
+  'phoenix-knight': 'inferno',
+  'void-warrior': 'void',
 };
 
 export function getElementForHero(heroId: string): ElementKey {
@@ -209,6 +251,30 @@ const HERO_WEAPON_MAP: Record<string, WeaponKind> = {
   'moon-warrior': 'scythe',
   'ancient-titan': 'hammer',
   'dark-emperor': 'sword',
+  'iron-vanguard': 'sword',
+  'ashen-berserker': 'axe',
+  'frost-warden': 'hammer',
+  'crimson-lancer': 'spear',
+  'jade-blademaster': 'blade',
+  'plague-stalker': 'daggers',
+  'gale-ronin': 'blade',
+  'obsidian-executioner': 'axe',
+  'solaris-paladin': 'sword',
+  'dusk-valkyrie': 'spear',
+  'abyssal-sovereign': 'sword',
+  'celestial-valkyrie': 'spear',
+  'eclipse-archon': 'scythe',
+  'chronos-reaper': 'scythe',
+  'inferno-overlord': 'axe',
+  'astral-seraph': 'blade',
+  'apocalypse-titan': 'hammer',
+  'astral-dragonlord': 'spear',
+  'void-archmage': 'staff',
+  'oblivion-emperor': 'sword',
+  'shadow-king': 'sword',
+  'death-knight': 'sword',
+  'phoenix-knight': 'sword',
+  'void-warrior': 'blade',
 };
 
 export function getShadowWeaponForHero(heroId: string): WeaponKind {
@@ -254,6 +320,8 @@ export function idlePose(
     out = { ...p, uaR: 0.68, faR: 1.95, uaL: -0.45, faL: 0.95, sw: 2.35 };
   } else if (weapon === 'hammer') {
     out = { ...p, uaR: 0.48, faR: 1.68, sw: 2.48 + b };
+  } else if (weapon === 'axe') {
+    out = { ...p, uaR: 0.46, faR: 1.58, sw: 2.45 + b };
   } else if (weapon === 'spear') {
     out = { ...p, uaR: 0.44, faR: 1.65, uaL: -0.15, faL: 0.8, sw: 2.52 + b };
   }
@@ -521,29 +589,35 @@ export const SK_WAVE: ComboAttackDef = {
   wave: true,
 };
 
+const _comboDefCache = new Map<string, ComboAttackDef>();
+
 export function getComboDef(
   weapon: ShadowRendererWeapon,
   comboIdx: number
 ): ComboAttackDef {
-  const base = COMBO_DEFS[comboIdx % COMBO_DEFS.length];
+  const idx = comboIdx % COMBO_DEFS.length;
+  const key = `${weapon}:${idx}`;
+  const cached = _comboDefCache.get(key);
+  if (cached) return cached;
+
+  const base = COMBO_DEFS[idx];
+  let res: ComboAttackDef = base;
   if (weapon === 'daggers' || weapon === 'blade') {
-    return {
+    res = {
       ...base,
       dur: base.dur * 0.84,
       lunge: base.lunge + 3,
     };
-  }
-  if (weapon === 'hammer') {
-    return {
+  } else if (weapon === 'hammer') {
+    res = {
       ...base,
       dur: base.dur * 1.18,
-      lunge: comboIdx === 2 ? 18 : base.lunge + 1,
-      big: comboIdx === 2 || comboIdx === 1,
+      lunge: idx === 2 ? 18 : base.lunge + 1,
+      big: idx === 2 || idx === 1,
     };
-  }
-  if (weapon === 'spear') {
-    if (comboIdx === 0 || comboIdx === 2) {
-      return {
+  } else if (weapon === 'spear') {
+    if (idx === 0 || idx === 2) {
+      res = {
         ...base,
         dur: base.dur * 0.92,
         lunge: base.lunge + 6,
@@ -562,14 +636,14 @@ export function getComboDef(
           sw: 1.57,
         },
       };
+    } else {
+      res = { ...base, lunge: base.lunge + 4 };
     }
-    return { ...base, lunge: base.lunge + 4 };
-  }
-  if (weapon === 'gun') {
-    return {
+  } else if (weapon === 'gun') {
+    res = {
       ...base,
-      dur: comboIdx === 2 ? 0.36 : 0.27,
-      lunge: comboIdx === 2 ? -2 : 0,
+      dur: idx === 2 ? 0.36 : 0.27,
+      lunge: idx === 2 ? -2 : 0,
       wind: {
         ...base.wind,
         lean: 0.08,
@@ -589,22 +663,29 @@ export function getComboDef(
         sw: 1.54,
       },
     };
-  }
-  if (weapon === 'fist') {
-    return {
+  } else if (weapon === 'fist') {
+    res = {
       ...base,
       dur: base.dur * 0.86,
       lunge: base.lunge + 4,
     };
-  }
-  if (weapon === 'scythe') {
-    return {
+  } else if (weapon === 'scythe') {
+    res = {
       ...base,
       dur: base.dur * 1.06,
       lunge: base.lunge + 2,
     };
+  } else if (weapon === 'axe') {
+    res = {
+      ...base,
+      dur: base.dur * 1.12,
+      lunge: idx === 2 ? 17 : base.lunge + 2,
+      big: idx === 2 || idx === 1,
+    };
   }
-  return base;
+
+  _comboDefCache.set(key, res);
+  return res;
 }
 
 export const E_WINDUP: Pose = {
@@ -941,9 +1022,9 @@ function getArmorPalette(c: FighterSnapshot, E: ShadowElement, ghost: boolean): 
       trim: whiteOrGhost,
     };
   }
-  const skinTint = getCustomOptionDef(c.custom?.skin)?.bodyTint ?? c.bodyColor;
+  const skinTint = getCachedCustomOption(c.custom?.skin)?.bodyTint ?? c.bodyColor;
   const heroId = c.heroId;
-  const rosterHero = heroId ? findRosterHeroById(heroId) : undefined;
+  const rosterHero = getCachedRosterHero(heroId);
   let plate = '#1c202c';
   let highlight = '#5d6882';
   let trim = E.c1;
@@ -1192,7 +1273,7 @@ function sword(
   ghost: boolean,
   f: number,
   edgeCol: string,
-  dpr: number
+  _dpr: number
 ): void {
   const { P } = weaponFrame(j.hR, j.tip, s, f);
   poly(ctx, [P(-0.34, -0.055), P(-0.34, 0.055), P(0.14, 0.045), P(0.14, -0.045)]);
@@ -1217,9 +1298,10 @@ function sword(
     ctx.fillStyle = '#9aa4b8';
     poly(ctx, [P(0.24, -0.075), P(2.05, -0.048), P(2.38, 0), P(2.05, 0), P(0.24, 0)]);
     ctx.globalCompositeOperation = 'lighter';
-    ctx.shadowColor = edgeCol;
-    ctx.shadowBlur = 16 * dpr;
+    ctx.globalAlpha = 0.35;
     ctx.fillStyle = edgeCol;
+    poly(ctx, [P(0.24, -0.085), P(2.08, -0.06), P(2.48, 0), P(2.08, 0.06), P(0.24, 0.085)]);
+    ctx.globalAlpha = 0.92;
     poly(ctx, [P(0.26, -0.042), P(2.05, -0.028), P(2.42, 0), P(2.05, 0.028), P(0.26, 0.042)]);
     ctx.fillStyle = E.c2;
     poly(ctx, [P(0.3, -0.016), P(2.05, -0.01), P(2.36, 0), P(2.05, 0.01), P(0.3, 0.016)]);
@@ -1235,13 +1317,11 @@ function bladeKatana(
   ghost: boolean,
   f: number,
   edgeCol: string,
-  dpr: number
+  _dpr: number
 ): void {
   const { P } = weaponFrame(j.hR, j.tip, s, f);
-  // Wrapped tsuka handle & ornate tsuba guard
   poly(ctx, [P(-0.42, -0.045), P(-0.42, 0.045), P(0.12, 0.04), P(0.12, -0.04)]);
   poly(ctx, [P(0.11, -0.17), P(0.17, -0.17), P(0.17, 0.17), P(0.11, 0.17)]);
-  // Slightly curved katana blade
   ctx.beginPath();
   ctx.moveTo(P(0.16, -0.055)[0], P(0.16, -0.055)[1]);
   ctx.quadraticCurveTo(P(1.3, -0.14)[0], P(1.3, -0.14)[1], P(2.42, -0.18)[0], P(2.42, -0.18)[1]);
@@ -1253,13 +1333,15 @@ function bladeKatana(
   if (!ghost) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.shadowColor = edgeCol;
-    ctx.shadowBlur = 15 * dpr;
-    ctx.strokeStyle = edgeCol;
-    ctx.lineWidth = 0.05 * s;
     ctx.beginPath();
     ctx.moveTo(P(0.22, -0.045)[0], P(0.22, -0.045)[1]);
     ctx.quadraticCurveTo(P(1.3, -0.13)[0], P(1.3, -0.13)[1], P(2.4, -0.17)[0], P(2.4, -0.17)[1]);
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = edgeCol;
+    ctx.lineWidth = 0.11 * s;
+    ctx.stroke();
+    ctx.globalAlpha = 0.95;
+    ctx.lineWidth = 0.048 * s;
     ctx.stroke();
     ctx.strokeStyle = E.c2;
     ctx.lineWidth = 0.02 * s;
@@ -1276,7 +1358,7 @@ function scythe(
   ghost: boolean,
   f: number,
   edgeCol: string,
-  dpr: number
+  _dpr: number
 ): void {
   const { P } = weaponFrame(j.hR, j.tip, s, f);
   poly(ctx, [P(-0.95, -0.042), P(-0.95, 0.042), P(2.45, 0.036), P(2.45, -0.036)]);
@@ -1298,13 +1380,15 @@ function scythe(
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.lineCap = 'round';
-    ctx.shadowColor = edgeCol;
-    ctx.shadowBlur = 18 * dpr;
-    ctx.strokeStyle = edgeCol;
-    ctx.lineWidth = 0.06 * s;
     ctx.beginPath();
     ctx.moveTo(B[0], B[1]);
     ctx.bezierCurveTo(C1[0], C1[1], C2[0], C2[1], T[0], T[1]);
+    ctx.globalAlpha = 0.32;
+    ctx.strokeStyle = edgeCol;
+    ctx.lineWidth = 0.13 * s;
+    ctx.stroke();
+    ctx.globalAlpha = 0.95;
+    ctx.lineWidth = 0.058 * s;
     ctx.stroke();
     ctx.strokeStyle = E.c2;
     ctx.lineWidth = 0.025 * s;
@@ -1321,25 +1405,24 @@ function solarStaff(
   ghost: boolean,
   f: number,
   edgeCol: string,
-  dpr: number
+  _dpr: number
 ): void {
   const { P } = weaponFrame(j.hR, j.tip, s, f);
-  // Long reinforced polearm shaft
   poly(ctx, [P(-0.95, -0.045), P(-0.95, 0.045), P(2.22, 0.045), P(2.22, -0.045)]);
   cap(ctx, P(-0.98, 0), 0.075 * s);
-  // Crescent finial ring & sun orb
   if (!ghost) {
     ctx.save();
+    const center = P(2.38, 0);
     ctx.strokeStyle = '#ffd24d';
     ctx.lineWidth = 0.07 * s;
-    ctx.shadowColor = edgeCol;
-    ctx.shadowBlur = 14 * dpr;
-    const center = P(2.38, 0);
     ctx.beginPath();
     ctx.arc(center[0], center[1], 0.24 * s, 0, TAU);
     ctx.stroke();
     ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.35;
     ctx.fillStyle = edgeCol;
+    cap(ctx, center, 0.24 * s);
+    ctx.globalAlpha = 0.95;
     cap(ctx, center, 0.14 * s);
     ctx.fillStyle = E.c2;
     cap(ctx, center, 0.075 * s);
@@ -1357,29 +1440,27 @@ function cryoGun(
   ghost: boolean,
   f: number,
   edgeCol: string,
-  dpr: number
+  _dpr: number
 ): void {
   const { P } = weaponFrame(j.hR, j.tip, s, f);
-  // Stock + heavy receiver + dual-rail barrel
   poly(ctx, [P(-0.52, -0.11), P(-0.52, 0.14), P(0.15, 0.12), P(0.15, -0.14)]);
   poly(ctx, [P(0.1, -0.18), P(1.25, -0.16), P(1.38, -0.07), P(1.38, 0.11), P(0.1, 0.13)]);
-  // Lower grip + magazine
   poly(ctx, [P(0.2, 0.12), P(0.36, 0.12), P(0.28, 0.34), P(0.14, 0.34)]);
-  // Barrel shroud + muzzle
   poly(ctx, [P(1.36, -0.1), P(2.05, -0.08), P(2.05, 0.07), P(1.36, 0.09)]);
-  // Scope on top
   poly(ctx, [P(0.32, -0.26), P(0.95, -0.26), P(0.95, -0.17), P(0.32, -0.17)]);
 
   if (!ghost) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.shadowColor = edgeCol;
-    ctx.shadowBlur = 14 * dpr;
     ctx.fillStyle = edgeCol;
     poly(ctx, [P(0.45, -0.06), P(1.25, -0.06), P(1.25, 0.03), P(0.45, 0.03)]);
-    cap(ctx, P(2.08, -0.005), 0.075 * s);
+    const muz = P(2.08, -0.005);
+    ctx.globalAlpha = 0.35;
+    cap(ctx, muz, 0.14 * s);
+    ctx.globalAlpha = 0.95;
+    cap(ctx, muz, 0.075 * s);
     ctx.fillStyle = E.c2;
-    cap(ctx, P(2.08, -0.005), 0.04 * s);
+    cap(ctx, muz, 0.04 * s);
     ctx.restore();
   }
 }
@@ -1392,13 +1473,11 @@ function warHammer(
   ghost: boolean,
   f: number,
   edgeCol: string,
-  dpr: number
+  _dpr: number
 ): void {
   const { P } = weaponFrame(j.hR, j.tip, s, f);
-  // Thick iron haft
   poly(ctx, [P(-0.48, -0.06), P(-0.48, 0.06), P(1.92, 0.06), P(1.92, -0.06)]);
   cap(ctx, P(-0.52, 0), 0.1 * s);
-  // Massive rune hammer head
   poly(ctx, [
     P(1.72, -0.44),
     P(2.24, -0.4),
@@ -1412,14 +1491,60 @@ function warHammer(
     ctx.fillStyle = '#8b95ad';
     poly(ctx, [P(1.78, -0.36), P(2.18, -0.33), P(2.2, 0.33), P(1.78, 0.36)]);
     ctx.globalCompositeOperation = 'lighter';
-    ctx.shadowColor = edgeCol;
-    ctx.shadowBlur = 16 * dpr;
     ctx.strokeStyle = edgeCol;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 0.11 * s;
+    drawSeg(ctx, P(1.86, -0.24), P(2.08, 0));
+    drawSeg(ctx, P(2.08, 0), P(1.86, 0.24));
+    ctx.globalAlpha = 0.95;
     ctx.lineWidth = 0.055 * s;
     drawSeg(ctx, P(1.86, -0.24), P(2.08, 0));
     drawSeg(ctx, P(2.08, 0), P(1.86, 0.24));
     ctx.fillStyle = E.c2;
     cap(ctx, P(1.98, 0), 0.075 * s);
+    ctx.restore();
+  }
+}
+
+function warAxe(
+  ctx: CanvasRenderingContext2D,
+  j: FighterJoints,
+  s: number,
+  E: ShadowElement,
+  ghost: boolean,
+  f: number,
+  edgeCol: string,
+  _dpr: number
+): void {
+  const { P } = weaponFrame(j.hR, j.tip, s, f);
+  poly(ctx, [P(-0.55, -0.055), P(-0.55, 0.055), P(2.08, 0.052), P(2.08, -0.052)]);
+  cap(ctx, P(-0.58, 0), 0.09 * s);
+  // Twin crescent battle-axe head
+  ctx.beginPath();
+  ctx.moveTo(P(1.52, -0.16)[0], P(1.52, -0.16)[1]);
+  ctx.quadraticCurveTo(P(1.92, -0.58)[0], P(1.92, -0.58)[1], P(2.38, -0.44)[0], P(2.38, -0.44)[1]);
+  ctx.quadraticCurveTo(P(2.14, 0)[0], P(2.14, 0)[1], P(2.38, 0.44)[0], P(2.38, 0.44)[1]);
+  ctx.quadraticCurveTo(P(1.92, 0.58)[0], P(1.92, 0.58)[1], P(1.52, 0.16)[0], P(1.52, 0.16)[1]);
+  ctx.closePath();
+  ctx.fill();
+  poly(ctx, [P(2.06, -0.09), P(2.5, 0), P(2.06, 0.09)]);
+  if (!ghost) {
+    ctx.save();
+    ctx.fillStyle = '#9aa4b8';
+    poly(ctx, [P(1.74, -0.26), P(2.26, -0.36), P(2.12, 0), P(2.26, 0.36), P(1.74, 0.26)]);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = edgeCol;
+    ctx.globalAlpha = 0.4;
+    ctx.lineWidth = 0.09 * s;
+    ctx.beginPath();
+    ctx.moveTo(P(2.36, -0.43)[0], P(2.36, -0.43)[1]);
+    ctx.quadraticCurveTo(P(2.14, 0)[0], P(2.14, 0)[1], P(2.36, 0.43)[0], P(2.36, 0.43)[1]);
+    ctx.stroke();
+    ctx.globalAlpha = 0.92;
+    ctx.lineWidth = 0.04 * s;
+    ctx.stroke();
+    ctx.fillStyle = E.c2;
+    cap(ctx, P(1.92, 0), 0.07 * s);
     ctx.restore();
   }
 }
@@ -1432,12 +1557,11 @@ function dragonSpear(
   ghost: boolean,
   f: number,
   edgeCol: string,
-  dpr: number
+  _dpr: number
 ): void {
   const { P } = weaponFrame(j.hR, j.tip, s, f);
   poly(ctx, [P(-0.92, -0.042), P(-0.92, 0.042), P(1.92, 0.042), P(1.92, -0.042)]);
   cap(ctx, P(-0.96, 0), 0.075 * s);
-  // Winged dragon crossguard
   poly(ctx, [
     P(1.82, -0.26),
     P(2.02, -0.1),
@@ -1446,14 +1570,14 @@ function dragonSpear(
     P(1.9, 0.05),
     P(1.9, -0.05),
   ]);
-  // Emerald spear tip
   poly(ctx, [P(1.96, -0.11), P(2.58, 0), P(1.96, 0.11)]);
   if (!ghost) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.shadowColor = edgeCol;
-    ctx.shadowBlur = 16 * dpr;
     ctx.fillStyle = edgeCol;
+    ctx.globalAlpha = 0.35;
+    poly(ctx, [P(1.98, -0.11), P(2.6, 0), P(1.98, 0.11)]);
+    ctx.globalAlpha = 0.95;
     poly(ctx, [P(2.0, -0.07), P(2.55, 0), P(2.0, 0.07)]);
     ctx.fillStyle = E.c2;
     poly(ctx, [P(2.06, -0.025), P(2.48, 0), P(2.06, 0.025)]);
@@ -1470,7 +1594,7 @@ function daggerBlade(
   ghost: boolean,
   f: number,
   edgeCol: string,
-  dpr: number,
+  _dpr: number,
   forward: boolean
 ): void {
   const { P } = weaponFrame(e, h, s, f);
@@ -1490,9 +1614,14 @@ function daggerBlade(
   if (!ghost) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.shadowColor = edgeCol;
-    ctx.shadowBlur = 12 * dpr;
     ctx.fillStyle = edgeCol;
+    ctx.globalAlpha = 0.35;
+    poly(ctx, [
+      P(base + 0.06 * dir, -0.07),
+      P(base + 1.08 * dir, 0),
+      P(base + 0.06 * dir, 0.07),
+    ]);
+    ctx.globalAlpha = 0.95;
     poly(ctx, [
       P(base + 0.08 * dir, -0.04),
       P(base + 1.02 * dir, 0),
@@ -1517,7 +1646,7 @@ function gauntlet(
   ghost: boolean,
   f: number,
   edgeCol: string,
-  dpr: number
+  _dpr: number
 ): void {
   const { P } = weaponFrame(e, h, s, f);
   const base = Math.hypot(h[0] - e[0], h[1] - e[1]) / s;
@@ -1539,14 +1668,14 @@ function gauntlet(
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const c = P(base + 0.14, 0);
-    const g = ctx.createRadialGradient(c[0], c[1], 0, c[0], c[1], 0.55 * s);
-    g.addColorStop(0, E.c2);
-    g.addColorStop(0.45, hexA(edgeCol, 0.55));
-    g.addColorStop(1, 'transparent');
-    ctx.fillStyle = g;
-    cap(ctx, c, 0.55 * s);
-    ctx.shadowColor = edgeCol;
-    ctx.shadowBlur = 14 * dpr;
+    ctx.fillStyle = edgeCol;
+    ctx.globalAlpha = 0.24;
+    cap(ctx, c, 0.44 * s);
+    ctx.globalAlpha = 0.5;
+    cap(ctx, c, 0.22 * s);
+    ctx.fillStyle = E.c2;
+    ctx.globalAlpha = 0.85;
+    cap(ctx, c, 0.1 * s);
     ctx.strokeStyle = edgeCol;
     ctx.lineWidth = 0.045 * s;
     drawSeg(ctx, P(base - 0.25, -0.13), P(base + 0.24, -0.11));
@@ -1576,11 +1705,13 @@ export function initCloth(
 export function updCloth(
   c: FighterSnapshot & { cape?: ScarfNode[] | null; scarf?: ScarfNode[] | null },
   groundY = 420,
-  scalePx = SF_SCALE
+  scalePx = SF_SCALE,
+  dt = 1 / 60
 ): void {
   const j = joints(c, scalePx);
   const s = j.s;
   const F = torsoFrame(j, c.f);
+  const stepScale = Math.min(2.2, Math.max(0.25, dt * 60));
 
   const solve = (
     nodes: ScarfNode[] | null | undefined,
@@ -1592,16 +1723,17 @@ export function updCloth(
     if (!nodes || nodes.length === 0) return;
     nodes[0].x = anchor[0];
     nodes[0].y = anchor[1];
+    const scaledDrag = Math.pow(drag, stepScale);
     for (let i = 1; i < nodes.length; i++) {
       const q = nodes[i];
-      const vx = (q.x - q.px) * drag;
-      const vy = (q.y - q.py) * drag;
+      const vx = (q.x - q.px) * scaledDrag;
+      const vy = (q.y - q.py) * scaledDrag;
       q.px = q.x;
       q.py = q.y;
-      q.x += vx - c.f * wind * s + Math.sin(c.t * 5.2 + i * 0.7) * 0.018 * s;
-      q.y += vy + 0.032 * s;
+      q.x += vx + (-c.f * wind * s + Math.sin(c.t * 5.2 + i * 0.7) * 0.018 * s) * stepScale;
+      q.y += vy + 0.032 * s * stepScale;
     }
-    for (let k = 0; k < 4; k++) {
+    for (let k = 0; k < 2; k++) {
       for (let i = 1; i < nodes.length; i++) {
         const a = nodes[i - 1];
         const b = nodes[i];
@@ -1620,8 +1752,8 @@ export function updCloth(
   solve(c.cape, F.at(0.92, -0.28), 0.38 * s, 0.85, 0.03);
 }
 
-export function updScarf(c: FighterRig, scalePx = SF_SCALE, groundY = 420): void {
-  updCloth(c, groundY, scalePx);
+export function updScarf(c: FighterRig, scalePx = SF_SCALE, groundY = 420, dt = 1 / 60): void {
+  updCloth(c, groundY, scalePx, dt);
 }
 
 function drawHeroHeadgear(
@@ -1657,7 +1789,7 @@ function drawHeroHeadgear(
     drawSeg(ctx, Hd(0.34, -0.12), Hd(0.24, 0.32));
   }
 
-  const rosterHero = heroId ? findRosterHeroById(heroId) : undefined;
+  const rosterHero = getCachedRosterHero(heroId);
   const rosterHelmet = rosterHero?.helmetStyle;
 
   const effectiveHelm =
@@ -1767,10 +1899,8 @@ function drawHeroHeadgear(
           : effectiveHelm === 'moon-crescent'
           ? '#a855f7'
           : '#ffd24d';
+      ctx.globalCompositeOperation = 'lighter';
       ctx.strokeStyle = haloColor;
-      ctx.shadowColor = haloColor;
-      ctx.shadowBlur = 10 * dpr;
-      ctx.lineWidth = 0.055 * s;
       const hc = Hd(0.28, -0.06);
       ctx.beginPath();
       if (effectiveHelm === 'moon-crescent') {
@@ -1778,6 +1908,11 @@ function drawHeroHeadgear(
       } else {
         ctx.arc(hc[0], hc[1], 0.42 * s, 0, TAU);
       }
+      ctx.globalAlpha = 0.28;
+      ctx.lineWidth = 0.11 * s;
+      ctx.stroke();
+      ctx.globalAlpha = 0.95;
+      ctx.lineWidth = 0.055 * s;
       ctx.stroke();
       ctx.restore();
     }
@@ -1809,15 +1944,19 @@ function drawHeroHeadgear(
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const eyeGlow = rosterHero?.eyeColor ?? (effectiveHelm === 'oni-mask' ? '#ff5577' : E.c2);
-    ctx.shadowColor = rosterHero?.color ?? E.c1;
-    ctx.shadowBlur = 12 * dpr;
-    ctx.strokeStyle = eyeGlow;
-    ctx.lineWidth =
+    const e0 = Hd(0.04, 0.12);
+    const e1 = Hd(-0.02, 0.34);
+    const baseW =
       effectiveHelm === 'tactical-visor' || effectiveHelm === 'storm-visor'
         ? 0.1 * s
         : 0.078 * s;
-    const e0 = Hd(0.04, 0.12);
-    const e1 = Hd(-0.02, 0.34);
+    ctx.strokeStyle = rosterHero?.color ?? E.c1;
+    ctx.globalAlpha = 0.38;
+    ctx.lineWidth = baseW * 1.9;
+    drawSeg(ctx, e0, e1);
+    ctx.globalAlpha = 0.98;
+    ctx.strokeStyle = eyeGlow;
+    ctx.lineWidth = baseW;
     drawSeg(ctx, e0, e1);
     ctx.restore();
   }
@@ -1843,7 +1982,7 @@ export function drawFighter(
   const armorId = c.custom?.armor ?? null;
   const helmetId = c.custom?.helmet ?? null;
   const auraId = c.custom?.aura ?? null;
-  const rosterHero = c.heroId ? findRosterHeroById(c.heroId) : undefined;
+  const rosterHero = getCachedRosterHero(c.heroId);
 
   ctx.save();
   ctx.globalAlpha = (opts.alpha ?? 1) * (c.alpha ?? 1);
@@ -1851,23 +1990,27 @@ export function drawFighter(
   ctx.lineJoin = 'round';
   ctx.strokeStyle = pal.base;
   ctx.fillStyle = pal.base;
-  if (!ghost) {
-    ctx.shadowColor = auraId
-      ? getCustomOptionDef(auraId)?.swatchColor ?? E.c1
-      : E.c1;
-    ctx.shadowBlur = (auraId ? 15 : 10) * dpr;
-  }
 
   // Subtle custom aura ring at ground
-  if (auraId && !ghost) {
-    const auraColor = getCustomOptionDef(auraId)?.swatchColor ?? E.c1;
+  if ((auraId || rosterHero?.isUltraRare) && !ghost) {
+    const auraColor = auraId
+      ? getCachedCustomOption(auraId)?.swatchColor ?? E.c1
+      : rosterHero?.color ?? E.c1;
+    const pulse = 1 + Math.sin(c.t * 4.5) * 0.06;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.strokeStyle = hexA(auraColor, 0.45);
-    ctx.lineWidth = 0.06 * s;
+    ctx.strokeStyle = hexA(auraColor, rosterHero?.isUltraRare ? 0.58 : 0.45);
+    ctx.lineWidth = (rosterHero?.isUltraRare ? 0.075 : 0.06) * s;
     ctx.beginPath();
-    ctx.ellipse(c.x, c.y - 0.04 * s, 0.92 * s, 0.18 * s, 0, 0, TAU);
+    ctx.ellipse(c.x, c.y - 0.04 * s, 0.96 * s * pulse, 0.2 * s * pulse, 0, 0, TAU);
     ctx.stroke();
+    if (rosterHero?.isUltraRare) {
+      ctx.strokeStyle = hexA(rosterHero.accentColor, 0.45);
+      ctx.lineWidth = 0.035 * s;
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y - 0.04 * s, 1.24 * s * pulse, 0.25 * s * pulse, 0, 0, TAU);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -1879,7 +2022,6 @@ export function drawFighter(
       rosterHero.cloakStyle === 'hellfire-wings')
   ) {
     const wingBeat = Math.sin(c.t * 4.5) * 0.12 * s;
-    ctx.save();
     ctx.fillStyle = ghost ? pal.base : pal.plate;
     ctx.strokeStyle = ghost ? pal.base : pal.trim;
     ctx.lineWidth = 0.03 * s;
@@ -1897,20 +2039,15 @@ export function drawFighter(
         [j.sh[0] - f * 1.42 * s, j.sh[1] - 0.92 * s + wingBeat]
       );
     }
-    ctx.restore();
   }
 
   // Flowing elemental scarf
   if (c.scarf && !ghost) {
-    ctx.save();
     ctx.strokeStyle = pal.trim;
-    ctx.shadowColor = pal.trim;
-    ctx.shadowBlur = 13 * dpr;
     for (let i = 1; i < c.scarf.length; i++) {
       ctx.lineWidth = Math.max(0.03, 0.21 - 0.025 * i) * s;
       drawSeg(ctx, [c.scarf[i - 1].x, c.scarf[i - 1].y], [c.scarf[i].x, c.scarf[i].y]);
     }
-    ctx.restore();
   }
 
   // Flowing tattered cape
@@ -2000,6 +2137,8 @@ export function drawFighter(
     cryoGun(ctx, j, s, E, ghost, f, edgeCol, dpr);
   } else if (weapon === 'hammer') {
     warHammer(ctx, j, s, E, ghost, f, edgeCol, dpr);
+  } else if (weapon === 'axe') {
+    warAxe(ctx, j, s, E, ghost, f, edgeCol, dpr);
   } else if (weapon === 'spear') {
     dragonSpear(ctx, j, s, E, ghost, f, edgeCol, dpr);
   }
@@ -2038,17 +2177,25 @@ export function drawFighter(
   if (!ghost) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.shadowColor = E.c1;
-    ctx.shadowBlur = 12 * dpr;
+    const corePt = F.at(0.68, 0.22);
     ctx.fillStyle = E.c1;
-    cap(ctx, F.at(0.68, 0.22), 0.052 * s);
+    ctx.globalAlpha = 0.35;
+    cap(ctx, corePt, 0.1 * s);
+    ctx.globalAlpha = 0.95;
+    cap(ctx, corePt, 0.052 * s);
     ctx.fillStyle = E.c2;
-    cap(ctx, F.at(0.68, 0.22), 0.025 * s);
+    cap(ctx, corePt, 0.025 * s);
     ctx.restore();
   }
 
   ctx.restore();
 }
+
+const CRES_SEGMENTS = 14;
+const _cresOuterX = new Float64Array(CRES_SEGMENTS + 1);
+const _cresOuterY = new Float64Array(CRES_SEGMENTS + 1);
+const _cresInnerX = new Float64Array(CRES_SEGMENTS + 1);
+const _cresInnerY = new Float64Array(CRES_SEGMENTS + 1);
 
 export function crescent(
   ctx: CanvasRenderingContext2D,
@@ -2063,43 +2210,52 @@ export function crescent(
   alpha: number,
   E: ShadowElement
 ): void {
-  const n = 26;
-  const outer: Pt2[] = [];
-  const inner: Pt2[] = [];
+  const n = CRES_SEGMENTS;
   for (let i = 0; i <= n; i++) {
     const u = (i / n) * prog;
     const a = a0 + (a1 - a0) * u;
     const dx = Math.sin(a) * f;
     const dy = Math.cos(a);
     const w = (rOut - rIn) * Math.sin((Math.PI * i) / n);
-    outer.push([cx + dx * rOut, cy + dy * rOut]);
-    inner.push([cx + dx * (rOut - w), cy + dy * (rOut - w)]);
+    _cresOuterX[i] = cx + dx * rOut;
+    _cresOuterY[i] = cy + dy * rOut;
+    _cresInnerX[i] = cx + dx * (rOut - w);
+    _cresInnerY[i] = cy + dy * (rOut - w);
   }
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  const layers: Array<[string, number, number]> = [
-    [E.c1, 0.85 * alpha, 1],
-    [E.c2, 0.9 * alpha, 0.4],
-  ];
-  for (const [col, a, shrink] of layers) {
-    ctx.globalAlpha = a;
-    ctx.fillStyle = col;
-    ctx.beginPath();
-    ctx.moveTo(outer[0][0], outer[0][1]);
-    for (const q of outer) {
-      ctx.lineTo(q[0], q[1]);
-    }
-    for (let i = inner.length - 1; i >= 0; i--) {
-      const q = inner[i];
-      const r = outer[i];
-      ctx.lineTo(r[0] + (q[0] - r[0]) * shrink, r[1] + (q[1] - r[1]) * shrink);
-    }
-    ctx.fill();
+
+  ctx.globalAlpha = 0.85 * alpha;
+  ctx.fillStyle = E.c1;
+  ctx.beginPath();
+  ctx.moveTo(_cresOuterX[0], _cresOuterY[0]);
+  for (let i = 1; i <= n; i++) {
+    ctx.lineTo(_cresOuterX[i], _cresOuterY[i]);
   }
+  for (let i = n; i >= 0; i--) {
+    ctx.lineTo(_cresInnerX[i], _cresInnerY[i]);
+  }
+  ctx.fill();
+
+  ctx.globalAlpha = 0.9 * alpha;
+  ctx.fillStyle = E.c2;
+  ctx.beginPath();
+  ctx.moveTo(_cresOuterX[0], _cresOuterY[0]);
+  for (let i = 1; i <= n; i++) {
+    ctx.lineTo(_cresOuterX[i], _cresOuterY[i]);
+  }
+  for (let i = n; i >= 0; i--) {
+    const ox = _cresOuterX[i];
+    const oy = _cresOuterY[i];
+    ctx.lineTo(ox + (_cresInnerX[i] - ox) * 0.4, oy + (_cresInnerY[i] - oy) * 0.4);
+  }
+  ctx.fill();
+
   ctx.restore();
 }
 
 export interface SfParticle {
+  active?: boolean;
   t: 'blood' | 'spark';
   x: number;
   y: number;

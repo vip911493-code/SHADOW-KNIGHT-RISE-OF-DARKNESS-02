@@ -3,7 +3,6 @@ import { Lock, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { getHeroArtworkPath } from '../game/heroes';
 import {
   ButtonSizeTier,
-  HudDamageEvent,
   HudLevelUpPayload,
   HudSnapshot,
   SkillSlot,
@@ -16,7 +15,6 @@ interface GameHudProps {
   rotated?: boolean;
   buttonSize?: ButtonSizeTier;
   hudBaseEm?: number;
-  damagePopups?: HudDamageEvent[];
   levelUpPayload?: HudLevelUpPayload | null;
   onDismissLevelUp?: () => void;
   onUnlockAudio?: () => void;
@@ -46,13 +44,12 @@ function getComboRank(hits: number): string {
   return 'NICE';
 }
 
-export const GameHud: React.FC<GameHudProps> = ({
+const GameHudInner: React.FC<GameHudProps> = ({
   hud,
   muted,
   rotated = false,
   buttonSize = 1,
   hudBaseEm = 13,
-  damagePopups = [],
   levelUpPayload = null,
   onDismissLevelUp,
   onUnlockAudio,
@@ -419,7 +416,6 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* ===== COMBO COUNTER (LEFT MID) ===== */}
       {hud.hits >= 2 && (
         <div
-          key={hud.hits}
           className="sk-hud-combo-pop absolute left-[5%] top-[44%] origin-left"
         >
           <div
@@ -478,19 +474,6 @@ export const GameHud: React.FC<GameHudProps> = ({
           {hud.toastText}
         </div>
       )}
-
-      {/* ===== FLOATING DAMAGE NUMBERS ===== */}
-      {damagePopups.map((d) => (
-        <div
-          key={d.id}
-          className={`sk-hud-dmg pointer-events-none absolute font-display font-black ${
-            d.crit ? 'text-[2.05em] text-[#f5c14a]' : 'text-[1.45em] text-white'
-          }`}
-          style={{ left: `${d.x}px`, top: `${d.y}px` }}
-        >
-          {d.amount}
-        </div>
-      ))}
 
       {/* ===== JOYSTICK (LEFT HALF TOUCH/DRAG ZONE) ===== */}
       <div
@@ -650,13 +633,18 @@ export const GameHud: React.FC<GameHudProps> = ({
           const ready = cdMs <= 0;
           const skillDef = hud.skills[idx];
           const flashKey = flashCounts[idx];
+          const legActive = idx === 0 ? hud.legendaryKit : null;
 
           return (
             <button
               key={`${pos.slot}-${flashKey}`}
               type="button"
-              title={`${skillDef.name} (${pos.keyHint})`}
-              aria-label={skillDef.name}
+              title={
+                legActive
+                  ? `${legActive.activeName} (${legActive.activeDmgPct}% DMG · ${pos.keyHint})`
+                  : `${skillDef.name} (${pos.keyHint})`
+              }
+              aria-label={legActive ? legActive.activeName : skillDef.name}
               onPointerDown={(e) => {
                 e.preventDefault();
                 onUnlockAudio?.();
@@ -674,6 +662,11 @@ export const GameHud: React.FC<GameHudProps> = ({
               style={{ right: pos.right, bottom: pos.bottom }}
             >
               {skillSvgs[idx]}
+              {legActive && ready && (
+                <span className="pointer-events-none absolute bottom-[0.35em] rounded bg-black/75 px-[0.35em] font-mono-tabular text-[0.58em] font-extrabold text-amber-200">
+                  {legActive.activeDmgPct}%
+                </span>
+              )}
               {!ready && (
                 <div
                   className="sk-hud-cd pointer-events-none absolute inset-0 grid place-items-center rounded-full font-display text-[1.1em]"
@@ -763,48 +756,82 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
         </button>
 
-        {/* Ultimate Awakening (Bottom-Left Arc Slot) */}
-        <button
-          type="button"
-          title="Ultimate Awakening (L)"
-          aria-label="Ultimate Awakening"
-          onPointerDown={(e) => {
-            e.preventDefault();
-            onUnlockAudio?.();
-            if (window.Game?.actions) {
-              window.Game.actions.ult();
-            } else {
-              onTriggerUlt();
-            }
-          }}
-          className={`${
-            ultReady || ultActive ? 'sk-hud-sk sk-hud-sk-big' : 'sk-hud-sk-locked'
-          } absolute right-[13em] -bottom-[0.6em] grid h-[4.4em] w-[4.4em] place-items-center overflow-hidden rounded-full border-[0.22em] cursor-pointer transition-transform active:scale-90`}
-        >
-          {ultActive ? (
-            <div className="flex flex-col items-center font-display text-[0.95em] font-bold text-white">
-              <span>{Math.ceil(hud.ultTimerMs / 1000)}s</span>
-            </div>
-          ) : ultReady ? (
-            <svg
-              viewBox="0 0 24 24"
-              className="h-[54%] w-[54%] drop-shadow-[0_0_0.45em_#fff]"
-              aria-hidden="true"
+        {/* Ultimate Awakening (Bottom-Left Arc Slot, Key L) */}
+        <div className="absolute right-[13em] -bottom-[0.35em] flex flex-col items-center">
+          <div
+            className="relative grid h-[4.5em] w-[4.5em] place-items-center rounded-full p-[0.22em]"
+            style={{
+              background: ultActive
+                ? `conic-gradient(${hud.heroColor} ${Math.round(ultFrac * 360)}deg, rgba(255,255,255,0.14) 0deg)`
+                : ultReady
+                ? `conic-gradient(#fde047 0deg, ${hud.heroColor} 180deg, #fde047 360deg)`
+                : `conic-gradient(${hud.heroColor} ${Math.round(ragePct * 3.6)}deg, rgba(255,255,255,0.12) 0deg)`,
+              boxShadow: ultReady
+                ? `0 0 1.4em ${hud.heroColor}, 0 0 0.45em #fde047`
+                : ultActive
+                ? `0 0 1.1em ${hud.heroColor}`
+                : undefined,
+            }}
+          >
+            <button
+              type="button"
+              title={
+                hud.legendaryKit
+                  ? `${hud.legendaryKit.ultimateName} · ${hud.legendaryKit.ultimateSubLabel} (${hud.legendaryKit.ultimateDmgPct}% DMG · L)`
+                  : 'Ultimate Awakening (L)'
+              }
+              aria-label={hud.legendaryKit?.ultimateName ?? 'Ultimate Awakening'}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                onUnlockAudio?.();
+                if (window.Game?.actions) {
+                  window.Game.actions.ult();
+                } else {
+                  onTriggerUlt();
+                }
+              }}
+              className={`${
+                ultReady || ultActive ? 'sk-hud-sk sk-hud-sk-big' : 'sk-hud-sk-locked'
+              } relative grid h-full w-full place-items-center overflow-hidden rounded-full cursor-pointer transition-transform active:scale-90`}
             >
-              <path
-                d="M13 2L4 14h7l-1 8 10-12h-7z"
-                fill="#fff"
-              />
-            </svg>
-          ) : (
-            <div className="flex flex-col items-center gap-[0.1em] font-display text-[0.78em] text-[#ccc]">
-              <svg viewBox="0 0 24 24" className="h-[1.25em] w-[1.25em]" aria-hidden="true">
-                <path d="M13 2L4 14h7l-1 8 10-12h-7z" fill="#bbb" />
-              </svg>
-              <span>{ragePct}%</span>
-            </div>
+              {ultActive ? (
+                <div className="flex flex-col items-center font-display text-[0.92em] font-bold text-white">
+                  <span>{Math.ceil(hud.ultTimerMs / 1000)}s</span>
+                </div>
+              ) : ultReady ? (
+                <div className="flex flex-col items-center">
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="h-[1.8em] w-[1.8em] drop-shadow-[0_0_0.45em_#fff]"
+                    aria-hidden="true"
+                  >
+                    <path d="M13 2L4 14h7l-1 8 10-12h-7z" fill="#fff" />
+                  </svg>
+                  {hud.legendaryKit && (
+                    <span className="font-mono-tabular text-[0.54em] font-black text-amber-200 leading-none">
+                      {hud.legendaryKit.ultimateDmgPct}%
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-[0.06em] font-display text-[0.76em] text-[#ccc]">
+                  <svg viewBox="0 0 24 24" className="h-[1.15em] w-[1.15em]" aria-hidden="true">
+                    <path d="M13 2L4 14h7l-1 8 10-12h-7z" fill="#bbb" />
+                  </svg>
+                  <span className="font-mono-tabular font-bold">{ragePct}%</span>
+                </div>
+              )}
+            </button>
+          </div>
+          {hud.legendaryKit && (
+            <span
+              className="pointer-events-none mt-[0.15em] max-w-[8.6em] truncate rounded bg-black/80 px-[0.42em] py-[0.04em] font-display text-[0.55em] font-bold uppercase tracking-wider border border-white/15"
+              style={{ color: ultReady || ultActive ? '#fde047' : '#d4d4d8' }}
+            >
+              {hud.legendaryKit.ultimateName}
+            </span>
           )}
-        </button>
+        </div>
       </div>
 
       {/* ===== LEVEL UP WINGED CREST OVERLAY ===== */}
@@ -929,3 +956,6 @@ export const GameHud: React.FC<GameHudProps> = ({
     </div>
   );
 };
+
+export const GameHud = React.memo(GameHudInner);
+

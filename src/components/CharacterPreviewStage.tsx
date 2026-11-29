@@ -11,6 +11,7 @@ import {
   Shield,
   Sparkles,
   Swords,
+  Zap,
 } from 'lucide-react';
 import {
   RosterEffectiveStats,
@@ -19,8 +20,10 @@ import {
   toPlayableHeroDef,
 } from '../game/characterRoster';
 import { getCustomOptionDef } from '../game/customization';
+import { findEquipmentById } from '../game/equipmentCatalog';
 import { getHeroLevel } from '../game/heroes';
-import { getRosterImageAsset } from '../game/rosterAssets';
+import { getLegendaryHeroKit } from '../game/legendaryKits';
+import { getRosterImageAsset, hasRasterPortrait } from '../game/rosterAssets';
 import { getEmptySkillTreeState } from '../game/skillTree';
 import { HeroDef, SaveData } from '../game/types';
 import {
@@ -32,6 +35,7 @@ import {
   getUniqueSkillStats,
 } from '../game/uniqueSkills';
 import { getLegendaryWeapon } from '../game/weapons';
+import { HeroArtwork2D } from './HeroArtwork2D';
 
 interface ParticleSpec {
   left: string;
@@ -111,6 +115,7 @@ export const CharacterPreviewStage: React.FC<CharacterPreviewStageProps> = ({
   const effectiveLv = getEffectiveSkillSystemLevel(hero.id, saveData);
   const rarity = getRosterHeroRarity(hero);
   const primarySkill = hero.skills[0];
+  const legKit = getLegendaryHeroKit(hero.id);
   const equippedUnique = getEquippedUniqueSkillForHero(hero.id, saveData);
   const signatureUnique = findSignatureSkillForHero(hero.id);
   const displayUnique = equippedUnique ?? signatureUnique;
@@ -121,14 +126,30 @@ export const CharacterPreviewStage: React.FC<CharacterPreviewStageProps> = ({
 
   const customArmorId = saveData.customizations[hero.id]?.equipped.armor;
   const customArmorDef = customArmorId ? getCustomOptionDef(customArmorId) : null;
+  const catalogArmorItem = saveData.equippedArmorId
+    ? findEquipmentById(saveData.equippedArmorId)
+    : null;
+  const catalogArmorLv = catalogArmorItem
+    ? saveData.ownedEquipment?.[catalogArmorItem.id] ?? 1
+    : null;
   const equippedArmorName =
+    catalogArmorItem?.name ??
     saveData.equipped.a?.name ??
     customArmorDef?.name ??
     formatStyleLabel(hero.armorStyle);
 
   const legendaryWeapon = getLegendaryWeapon(saveData.equippedWeapon);
+  const catalogWeaponItem = saveData.equippedWeaponId
+    ? findEquipmentById(saveData.equippedWeaponId)
+    : null;
+  const catalogWeaponLv = catalogWeaponItem
+    ? saveData.ownedEquipment?.[catalogWeaponItem.id] ?? 1
+    : null;
   const equippedWeaponName =
-    legendaryWeapon?.name ?? saveData.equipped.w?.name ?? hero.weaponLabel;
+    catalogWeaponItem?.name ??
+    legendaryWeapon?.name ??
+    saveData.equipped.w?.name ??
+    hero.weaponLabel;
 
   const xpMax = 1000;
   const xpValue = Math.min(xpMax, Math.max(0, (level - 1) * 120));
@@ -188,7 +209,7 @@ export const CharacterPreviewStage: React.FC<CharacterPreviewStageProps> = ({
           </div>
         )}
 
-        {!imgFailed ? (
+        {hasRasterPortrait(hero.id) && !imgFailed ? (
           <img
             src={getRosterImageAsset(hero.id)}
             alt={`${hero.name} full-body artwork`}
@@ -204,6 +225,19 @@ export const CharacterPreviewStage: React.FC<CharacterPreviewStageProps> = ({
                 : 'drop-shadow(0 8px 16px rgba(0,0,0,0.9))',
             }}
           />
+        ) : !hasRasterPortrait(hero.id) ? (
+          <div
+            className={`sk-select-hero-img hero-stage-enter flex items-center justify-center ${
+              unlocked ? 'hero-float opacity-100' : 'opacity-55 grayscale-[50%]'
+            }`}
+          >
+            <HeroArtwork2D
+              hero={hero}
+              variant="full"
+              locked={!unlocked}
+              className="h-full w-full"
+            />
+          </div>
         ) : (
           <div className="flex flex-col items-center gap-3 text-zinc-300">
             <Shield className="h-16 w-16" style={{ color: hero.color }} />
@@ -282,7 +316,89 @@ export const CharacterPreviewStage: React.FC<CharacterPreviewStageProps> = ({
           </div>
         </div>
 
-        <div className="sk-select-section flex items-center justify-between">
+        {legKit && (
+          <>
+            <div className="sk-select-section flex items-center justify-between !mt-2 !mb-1.5 !pt-1.5 !text-[20px]">
+              <span className="inline-flex items-center gap-1.5 text-amber-300">
+                <Crown className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                <span>Legendary Kit</span>
+              </span>
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-amber-200 border border-amber-400/35">
+                EXCLUSIVE
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              <div
+                className="flex items-center gap-2 rounded-lg border px-2 py-1.5 bg-black/45"
+                style={{ borderColor: `${legKit.activeSkill.color}55` }}
+              >
+                <div
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
+                  style={{
+                    background: `radial-gradient(circle, ${legKit.activeSkill.color}, #18091f)`,
+                    boxShadow: `0 0 10px ${legKit.activeSkill.color}88`,
+                  }}
+                >
+                  {legKit.activeSkill.icon}
+                </div>
+                <div className="min-w-0 flex-1 leading-tight">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate text-[16px] font-semibold text-white">
+                      {legKit.activeSkill.name}
+                    </span>
+                    <span className="shrink-0 rounded bg-amber-400/15 px-1.5 py-0.5 text-[11px] font-bold text-amber-300">
+                      {Math.round(legKit.activeSkill.dmgPct * 100)}%
+                    </span>
+                  </div>
+                  <div className="text-[12px] text-zinc-400 truncate">
+                    Active Skill · {(legKit.activeSkill.cooldownMs / 1000).toFixed(1)}s CD
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className="flex items-center gap-2 rounded-lg border px-2 py-1.5 bg-black/55"
+                style={{
+                  borderColor: `${legKit.ultimate.color}88`,
+                  boxShadow: `inset 0 0 12px ${legKit.ultimate.color}22`,
+                }}
+              >
+                <div
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white"
+                  style={{
+                    background: `radial-gradient(circle, ${legKit.ultimate.color}, #19071f)`,
+                    boxShadow: `0 0 12px ${legKit.ultimate.color}aa`,
+                  }}
+                >
+                  <Zap className="h-4 w-4 text-amber-100" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1 leading-tight">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate text-[16px] font-bold text-amber-200">
+                      {legKit.ultimate.name}
+                    </span>
+                    <span
+                      className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold text-zinc-950"
+                      style={{ backgroundColor: legKit.ultimate.secondaryColor }}
+                    >
+                      {Math.round(legKit.ultimate.dmgPct * 100)}%
+                    </span>
+                  </div>
+                  <div className="text-[12px] text-zinc-300 truncate">
+                    Ultimate · {legKit.ultimate.subLabel} ·{' '}
+                    {(legKit.ultimate.cooldownMs / 1000).toFixed(1)}s
+                  </div>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        <div
+          className={`sk-select-section flex items-center justify-between ${
+            legKit ? '!mt-2 !mb-1 !pt-1.5 !text-[19px]' : ''
+          }`}
+        >
           <span>Unique Skill</span>
           <button
             type="button"
@@ -296,10 +412,12 @@ export const CharacterPreviewStage: React.FC<CharacterPreviewStageProps> = ({
         <button
           type="button"
           onClick={() => onOpenUniqueSkills(playableHero)}
-          className="sk-select-skill w-full text-left rounded-lg border border-white/10 bg-black/35 p-1.5 hover:border-amber-400/50 transition-colors cursor-pointer"
+          className={`sk-select-skill w-full text-left rounded-lg border border-white/10 bg-black/35 hover:border-amber-400/50 transition-colors cursor-pointer ${
+            legKit ? '!p-1 !gap-2' : 'p-1.5'
+          }`}
         >
           <div
-            className="sk-select-skill-icon"
+            className={`sk-select-skill-icon ${legKit ? '!h-10 !w-10 !text-xl' : ''}`}
             style={{
               background: `radial-gradient(circle, ${displayUnique.color}, #18091f)`,
               boxShadow: `0 0 12px ${displayUnique.color}99`,
@@ -309,7 +427,13 @@ export const CharacterPreviewStage: React.FC<CharacterPreviewStageProps> = ({
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-1">
-              <span className="sk-select-skill-name truncate">{displayUnique.name}</span>
+              <span
+                className={`sk-select-skill-name truncate ${
+                  legKit ? '!text-[17px]' : ''
+                }`}
+              >
+                {displayUnique.name}
+              </span>
               <span
                 className="rounded px-1.5 py-0.2 text-[11px] font-bold shrink-0"
                 style={{ backgroundColor: uniqueMeta.color, color: '#09090b' }}
@@ -317,7 +441,7 @@ export const CharacterPreviewStage: React.FC<CharacterPreviewStageProps> = ({
                 {displayUnique.rarity}
               </span>
             </div>
-            <div className="sk-select-skill-desc">
+            <div className={`sk-select-skill-desc ${legKit ? '!text-[13px]' : ''}`}>
               <span className="text-amber-300 font-semibold">{uniqueStats.scaledDamage} DMG</span>
               {' · '}
               <span>{(uniqueStats.cooldownMs / 1000).toFixed(1)}s CD</span>
@@ -356,7 +480,9 @@ export const CharacterPreviewStage: React.FC<CharacterPreviewStageProps> = ({
             className="sk-select-slot"
           >
             <Flame className="h-8 w-8 text-amber-300" aria-hidden="true" />
-            <small>Lv.{saveData.equippedWeapon ? 3 : 1}</small>
+            <small>
+              Lv.{catalogWeaponLv ?? (saveData.equippedWeapon ? 3 : 1)}
+            </small>
           </button>
           <button
             type="button"
@@ -365,7 +491,7 @@ export const CharacterPreviewStage: React.FC<CharacterPreviewStageProps> = ({
             className="sk-select-slot"
           >
             <Shield className="h-8 w-8 text-sky-300" aria-hidden="true" />
-            <small>Lv.{saveData.equipped.a ? 2 : 1}</small>
+            <small>Lv.{catalogArmorLv ?? (saveData.equipped.a ? 2 : 1)}</small>
           </button>
           <button
             type="button"

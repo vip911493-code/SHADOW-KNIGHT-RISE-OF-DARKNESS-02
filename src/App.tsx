@@ -11,11 +11,10 @@ import { RealmSelectScreen } from './components/RealmSelectScreen';
 import { SupplyOfferId } from './components/SupplyShopModal';
 import { SoundEngine } from './game/audio';
 import {
-  ALL_ROSTER_IDS,
+  BASE_UNLOCKED_ROSTER_IDS,
   PLAYABLE_ROSTER_HEROES,
   ROSTER_HEROES,
   RosterHeroDef,
-  TEMP_UNLOCK_ALL_FOR_TESTING,
   findAnyHeroById,
   findRosterHeroById,
   getAllKnownHeroIds,
@@ -37,7 +36,6 @@ import {
   GameStatus,
   HeroDef,
   HeroUpgradeStatKey,
-  HudDamageEvent,
   HudLevelUpPayload,
   HudSnapshot,
   RunStartOptions,
@@ -117,7 +115,6 @@ export default function App() {
   const dailyFeedbackTimerRef = useRef<number | null>(null);
   const upgradeFeedbackTimerRef = useRef<number | null>(null);
   const supplyFeedbackTimerRef = useRef<number | null>(null);
-  const hitPopupSeqRef = useRef(0);
   const screenStackRef = useRef<GameStatus[]>([]);
 
   const [status, setStatus] = useState<GameStatus>('INTRO');
@@ -134,9 +131,7 @@ export default function App() {
   const [saveData, setSaveData] = useState<SaveData>(() => ({
     bank: 0,
     gems: 0,
-    unlockedIds: TEMP_UNLOCK_ALL_FOR_TESTING
-      ? Array.from(new Set([...ALL_ROSTER_IDS, 'blood-fist', 'void-reaper']))
-      : ['blood-fist', 'void-reaper', 'shadow-knight', 'flame-warrior'],
+    unlockedIds: [...BASE_UNLOCKED_ROSTER_IDS],
     bestStage: 0,
     bestEndlessStage: 0,
     mode: 'story',
@@ -152,6 +147,9 @@ export default function App() {
     equipped: { w: null, a: null, r: null },
     ownedWeapons: [],
     equippedWeapon: null,
+    ownedEquipment: {},
+    equippedWeaponId: null,
+    equippedArmorId: null,
     skillTrees: {},
     missions: createFreshMissionsState(),
     customizations: {},
@@ -172,7 +170,6 @@ export default function App() {
   const [supplyFeedback, setSupplyFeedback] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [musicMuted, setMusicMuted] = useState(false);
-  const [damagePopups, setDamagePopups] = useState<HudDamageEvent[]>([]);
   const [levelUpPayload, setLevelUpPayload] = useState<HudLevelUpPayload | null>(null);
   const [showTouchControls, setShowTouchControls] = useState(false);
   const [hasTouch, setHasTouch] = useState(false);
@@ -422,15 +419,8 @@ export default function App() {
         setRunSummary(summary);
         setSaveData(engine.getSaveData());
         setLevelUpPayload(null);
-        setDamagePopups([]);
         setStatus(summary.outcome);
         refreshBestTimes(engine);
-      },
-      onDamagePopup: (event) => {
-        setDamagePopups((prev) => [...prev.slice(-22), event]);
-        window.setTimeout(() => {
-          setDamagePopups((prev) => prev.filter((item) => item.id !== event.id));
-        }, 900);
       },
       onLevelUp: (payload) => {
         setLevelUpPayload(payload);
@@ -473,27 +463,6 @@ export default function App() {
   }, [refreshBestTimes]);
 
   useEffect(() => {
-    window.onGameHit = (amt, comboN, screenX, screenY, crit) => {
-      setHud((prev) => ({
-        ...prev,
-        hits: comboN,
-        maxHits: Math.max(prev.maxHits, comboN),
-      }));
-      if (typeof screenX === 'number' && typeof screenY === 'number') {
-        const id = --hitPopupSeqRef.current;
-        const event: HudDamageEvent = {
-          id,
-          x: screenX,
-          y: screenY,
-          amount: `${amt}${crit ? '!' : ''}`,
-          crit: Boolean(crit),
-        };
-        setDamagePopups((prev) => [...prev.slice(-22), event]);
-        window.setTimeout(() => {
-          setDamagePopups((prev) => prev.filter((item) => item.id !== id));
-        }, 900);
-      }
-    };
     window.onPlayerHurt = (hp) => {
       setHud((prev) => ({
         ...prev,
@@ -501,7 +470,6 @@ export default function App() {
       }));
     };
     return () => {
-      delete window.onGameHit;
       delete window.onPlayerHurt;
     };
   }, []);
@@ -600,7 +568,6 @@ export default function App() {
       setSelectedHero(hero);
       setRunSummary(null);
       setLevelUpPayload(null);
-      setDamagePopups([]);
       setStatus('PLAYING');
       engine.startNewRun(hero, options);
       setSaveData(engine.getSaveData());
@@ -789,7 +756,6 @@ export default function App() {
     screenStackRef.current = [];
     setRunSummary(null);
     setLevelUpPayload(null);
-    setDamagePopups([]);
     setStatus('PLAYING');
     engineRef.current?.restartLastRun();
   }, []);
@@ -812,7 +778,6 @@ export default function App() {
     screenStackRef.current = [];
     setRunSummary(null);
     setLevelUpPayload(null);
-    setDamagePopups([]);
     if (engineRef.current) {
       setSaveData(engineRef.current.getSaveData());
     }
@@ -1041,6 +1006,42 @@ export default function App() {
       const engine = engineRef.current;
       if (!engine) return;
       const res = engine.buyOrEquipWeapon(id);
+      setSaveData(res.save);
+      if (res.message) showWeaponFeedback(res.message);
+    },
+    [showWeaponFeedback]
+  );
+
+  const handlePurchaseEquipment = useCallback(
+    (itemId: string) => {
+      soundRef.current?.unlock();
+      const engine = engineRef.current;
+      if (!engine) return;
+      const res = engine.purchaseEquipment(itemId);
+      setSaveData(res.save);
+      if (res.message) showWeaponFeedback(res.message);
+    },
+    [showWeaponFeedback]
+  );
+
+  const handleEquipEquipment = useCallback(
+    (itemId: string) => {
+      soundRef.current?.unlock();
+      const engine = engineRef.current;
+      if (!engine) return;
+      const res = engine.equipEquipment(itemId);
+      setSaveData(res.save);
+      if (res.message) showWeaponFeedback(res.message);
+    },
+    [showWeaponFeedback]
+  );
+
+  const handleUpgradeEquipment = useCallback(
+    (itemId: string) => {
+      soundRef.current?.unlock();
+      const engine = engineRef.current;
+      if (!engine) return;
+      const res = engine.upgradeEquipment(itemId);
       setSaveData(res.save);
       if (res.message) showWeaponFeedback(res.message);
     },
@@ -1939,7 +1940,6 @@ export default function App() {
               8.5,
               Math.min(15.5, (isRotated ? viewport.w : viewport.h) / 31)
             )}
-            damagePopups={damagePopups}
             levelUpPayload={levelUpPayload}
             onDismissLevelUp={handleDismissLevelUp}
             onUnlockAudio={() => soundRef.current?.unlock()}
@@ -1994,6 +1994,9 @@ export default function App() {
           onSellItem={handleSellItem}
           onCloseGear={handleCloseGear}
           onBuyOrEquipWeapon={handleBuyOrEquipWeapon}
+          onPurchaseEquipment={handlePurchaseEquipment}
+          onEquipEquipment={handleEquipEquipment}
+          onUpgradeEquipment={handleUpgradeEquipment}
           onCloseWeapons={handleCloseWeapons}
           onUnlockSkillNode={handleUnlockSkillNode}
           onResetSkillTree={handleResetSkillTree}

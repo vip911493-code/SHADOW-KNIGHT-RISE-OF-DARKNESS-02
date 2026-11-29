@@ -1,6 +1,7 @@
 import { HeroEquippedCustom, getCustomOptionDef } from './customization';
+import { getEquippedCatalogBonus } from './equipmentCatalog';
 import { getGearBonus } from './gear';
-import { ROSTER_IMAGE_ASSETS } from './rosterAssets';
+import { getRosterImageAsset } from './rosterAssets';
 import { getSkillTreeBonus } from './skillTree';
 import {
   HeroDef,
@@ -100,17 +101,22 @@ export function getHeroLevel(heroId: string, saveData: Pick<SaveData, 'heroUpgra
 }
 
 export function getHeroArtworkPath(heroId: string): string {
-  return ROSTER_IMAGE_ASSETS[heroId] ?? `/assets/characters/${heroId}.png`;
+  return getRosterImageAsset(heroId);
 }
 
 export function getEquippedPowerBonus(
-  saveData: Pick<SaveData, 'equipped' | 'equippedWeapon'>
+  saveData: Pick<
+    SaveData,
+    'equipped' | 'equippedWeapon' | 'ownedEquipment' | 'equippedWeaponId' | 'equippedArmorId'
+  >
 ): number {
+  const catalog = getEquippedCatalogBonus(saveData);
   return (
     (saveData.equipped.w ? 140 : 0) +
     (saveData.equipped.a ? 110 : 0) +
     (saveData.equipped.r ? 95 : 0) +
-    (saveData.equippedWeapon ? 210 : 0)
+    (saveData.equippedWeapon ? 210 : 0) +
+    catalog.powerBonus
   );
 }
 
@@ -137,16 +143,31 @@ export function getHeroEffectiveStats(hero: HeroDef, saveData: SaveData): HeroEf
   const upg = getHeroUpgradeBonuses(rank);
   const gear = getGearBonus(saveData.equipped);
   const tree = getSkillTreeBonus(saveData.skillTrees[hero.id]);
+  const catalog = getEquippedCatalogBonus(saveData);
   const eqPwr = getEquippedPowerBonus(saveData);
 
-  const maxHp = Math.round(hero.baseHp * (1 + (upg.hpPct + gear.hpPct + tree.maxHpPct) / 100));
+  const maxHp = Math.round(
+    (hero.baseHp + catalog.totalBonusHp) *
+      (1 + (upg.hpPct + gear.hpPct + tree.maxHpPct) / 100)
+  );
   const atkBonusPct = upg.atkPct + gear.atkPct + tree.dmgPct;
-  const attack = Math.round((hero.baseAttack ?? 245) * (1 + atkBonusPct / 100));
-  const defPct = Math.min(72, (hero.baseDefense ?? 12) + upg.defPct + tree.dmgReductionPct);
-  const moveSpeed = Math.round(hero.moveSpeed * (1 + (upg.moveSpeedPct + tree.moveSpeedPct) / 100));
-  const critBonusPct = Math.max(18, gear.critPct + tree.critChancePct) + upg.critPct;
+  const attack = Math.round(
+    (hero.baseAttack ?? 245) * (1 + atkBonusPct / 100) + catalog.totalFlatDamage
+  );
+  const defPct = Math.min(
+    78,
+    (hero.baseDefense ?? 12) + upg.defPct + tree.dmgReductionPct + catalog.totalDefensePct
+  );
+  const moveSpeed = Math.round(
+    hero.moveSpeed *
+      (1 + (upg.moveSpeedPct + tree.moveSpeedPct + catalog.moveSpeedPct) / 100)
+  );
+  const critBonusPct =
+    Math.max(18, gear.critPct + tree.critChancePct) + upg.critPct + catalog.critChancePct;
   const level = getHeroLevel(hero.id, saveData);
-  const upgradePwrBonus = (rank.atkLv + rank.hpLv + rank.defLv + rank.spdLv) * 42 + (saveData.skillTrees[hero.id]?.unlocked.length ?? 0) * 35;
+  const upgradePwrBonus =
+    (rank.atkLv + rank.hpLv + rank.defLv + rank.spdLv) * 42 +
+    (saveData.skillTrees[hero.id]?.unlocked.length ?? 0) * 35;
   const power = getHeroPowerScore(hero, eqPwr + upgradePwrBonus);
 
   return {
@@ -424,6 +445,41 @@ export function drawHeroWeapon(
     if (isAttacking) {
       ctx.globalAlpha = 0.55;
       ctx.lineWidth = 9;
+      ctx.beginPath();
+      if (face > 0) {
+        ctx.arc(hx, hy, len + 10, -1.4, ang);
+      } else {
+        ctx.arc(hx, hy, len + 10, Math.PI + 1.4, Math.PI - ang, true);
+      }
+      ctx.stroke();
+    }
+  } else if (weapon === 'axe') {
+    const len = 44;
+    const ex = hx + Math.cos(ang) * len * face;
+    const ey = hy + Math.sin(ang) * len;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+
+    const perpX = -Math.sin(ang) * face;
+    const perpY = Math.cos(ang);
+    ctx.beginPath();
+    ctx.moveTo(ex, ey);
+    ctx.lineTo(ex + perpX * 14, ey + perpY * 14);
+    ctx.quadraticCurveTo(
+      ex + Math.cos(ang) * 10 * face,
+      ey + Math.sin(ang) * 10,
+      ex - perpX * 14,
+      ey - perpY * 14
+    );
+    ctx.closePath();
+    ctx.fill();
+
+    if (isAttacking) {
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 8;
       ctx.beginPath();
       if (face > 0) {
         ctx.arc(hx, hy, len + 10, -1.4, ang);
